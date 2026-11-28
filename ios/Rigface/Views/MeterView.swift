@@ -75,11 +75,11 @@ struct MeterView: View {
         let lineY = barY + barH + 3.5
         var white = Path()
         white.move(to: CGPoint(x: x0, y: lineY))
-        white.addLine(to: CGPoint(x: x0 + span * min(split, 1), y: lineY))
+        white.addLine(to: CGPoint(x: x0 + span * CGFloat(min(split, 1)), y: lineY))
         ctx.stroke(white, with: .color(Self.pale), lineWidth: 1.5)
         if split < 1 {
             var over = Path()
-            over.move(to: CGPoint(x: x0 + span * split, y: lineY))
+            over.move(to: CGPoint(x: x0 + span * CGFloat(split), y: lineY))
             over.addLine(to: CGPoint(x: x1, y: lineY))
             ctx.stroke(over, with: .color(Self.red), lineWidth: 1.5)
         }
@@ -103,7 +103,8 @@ struct MeterView: View {
             pos > 0.95 ? Self.red : pos > 0.8 ? Self.amber : Self.cyan
         }
         if s.drvPeak > 0.005 {             // the held peak: a bright tick
-            ctx.fill(Path(CGRect(x: x0 + span * min(1, s.drvPeak) - 1, y: y1 - 1, width: 2, height: barH + 2)),
+            let peakX = x0 + span * CGFloat(min(1, s.drvPeak))
+            ctx.fill(Path(CGRect(x: peakX - 1, y: y1 - 1, width: 2, height: barH + 2)),
                      with: .color(.white))
         }
         bar(ctx, x0: x0, y: y2, span: span, height: barH, fraction: max(0, min(1, s.alcDb / 20))) { pos in
