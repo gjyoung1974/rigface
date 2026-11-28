@@ -739,6 +739,12 @@ void PanelCore::select_band(const std::string &name)
         const Json now = vfo();
         cfg["bands"][cur] = now;
     }
+    band_try_.clear();
+    if (radio && name != cur) {            // see on_panel()
+        band_try_ = name;
+        band_try_vfo_ = vfo();
+        band_try_until_ = monotonic() + 3.0;
+    }
     const Json saved = cfg["bands"].get(name);
     if (saved.is_object() && saved.get("freq").is_number() && name != cur) {
         vfo()["freq"] = saved.get("freq").integer();
@@ -986,7 +992,26 @@ void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t>
         vfo()["freq"] = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
     if (mode && r->caps.has_mode(*mode) && r->mode() == *mode)
         vfo()["mode"] = mode_name(*mode);
+    // Straight after a band key, and not on that band: the radio would not go
+    // there. It took the band's mode all the same, and may have moved (a QMX
+    // goes to a band of its own choosing), so back to where the key was pressed.
+    bool refused = false;
+    if (f && !band_try_.empty()) {
+        const std::string asked = std::exchange(band_try_, "");
+        if (monotonic() < band_try_until_ && band_name(vfo()["freq"].integer()) != asked) {
+            refused = true;
+            vfo() = band_try_vfo_;
+            refused_bands_.push_back(asked);
+            const bool metres = !asked.empty() && asked.find_first_not_of("0123456789") == std::string::npos;
+            notice = "The radio does not cover " + (metres ? asked + " m" : asked);
+            notice_until = monotonic() + 4.0;
+        }
+    }
     apply_all();
+    if (refused) {
+        show_caps();                       // the key goes off
+        show_status();
+    }
 }
 
 void PanelCore::set_tx(bool on, bool tune)
@@ -1188,6 +1213,8 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
         std::lock_guard<std::mutex> g(radio_lock_);
         radio = r;
     }
+    refused_bands_.clear();                // another radio may cover them
+    band_try_.clear();
     apply_radio();
     try {
         open();
@@ -1759,6 +1786,8 @@ std::string PanelCore::set_transverters(const std::vector<Xvtr> &list)
 
 bool PanelCore::band_usable(const std::string &name)
 {
+    if (std::find(refused_bands_.begin(), refused_bands_.end(), name) != refused_bands_.end())
+        return false;
     const Caps c = caps();
     for (const Band &b : BANDS)
         if (name == b.name)

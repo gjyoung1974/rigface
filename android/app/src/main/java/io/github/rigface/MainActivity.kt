@@ -4,6 +4,7 @@ import android.content.Intent
 import android.hardware.usb.UsbManager
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -65,6 +66,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // With no view in focus, Android takes the first arrow key after a touch
+    // for itself, to put one in focus: let the panel have it from the start.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && currentFocus == null) {
+            val panel = findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as? ViewGroup
+            (panel?.getChildAt(0) ?: panel)?.let {
+                it.isFocusableInTouchMode = true
+                it.requestFocus()
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         Panel.enteredBackground()
@@ -77,10 +91,20 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // a hardware keyboard: digits and Enter type a frequency, the arrows
-    // tune, F1..F8 send the CW memories (as on the desktop)
-    override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
-        val name = when (code) {
+    private var swallowed = 0              // the key whose press the panel took: its release goes too
+
+    // A hardware keyboard: digits and Enter type a frequency, the arrows
+    // tune, F1..F8 send the CW memories (as on the desktop). Taken here,
+    // before the views see the key: they would move their focus with the
+    // arrows, and press whatever has it on Enter. (The sheets are windows of
+    // their own, so their text fields still get every key.)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP && code == swallowed) {
+            swallowed = 0
+            return true
+        }
+        val name = if (event.action != KeyEvent.ACTION_DOWN) null else when (code) {
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> (code - KeyEvent.KEYCODE_0).toString()
             in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> (code - KeyEvent.KEYCODE_NUMPAD_0).toString()
             KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_NUMPAD_DOT -> "."
@@ -94,6 +118,10 @@ class MainActivity : ComponentActivity() {
             in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F8 -> "F${code - KeyEvent.KEYCODE_F1 + 1}"
             else -> null
         }
-        return (name != null && Panel.press(name)) || super.onKeyDown(code, event)
+        if (name != null && Panel.press(name)) {
+            swallowed = code
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
