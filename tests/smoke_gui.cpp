@@ -100,6 +100,7 @@ struct RigClient {
 } rig_client;
 
 std::vector<double> meter_readings;
+double held_floor = 0.0;
 
 struct Step {
     int wait_ms;                           // before running this step
@@ -234,6 +235,47 @@ const std::vector<Step> STEPS = {
          p.cycle_nr();
          p.cycle_nr();
          check("NB and NR off again", p.rx.nb == 0 && p.rx.nr == 0 && !gtk_widget_get_visible(p.b_nb));
+         p.set_mode(Mode::USB);
+         p.toggle_anf();
+         check("ANF key", p.rx.anf && gtk_widget_get_visible(p.b_anf)
+                              && !gtk_widget_get_sensitive(p.k_apf.button));
+         p.set_mode(Mode::CW);
+         check("ANF stands aside in CW", !gtk_widget_get_visible(p.b_anf)
+                                             && !gtk_widget_get_sensitive(p.k_anf.button)
+                                             && gtk_widget_get_sensitive(p.k_spot.button)
+                                             && p.scope->cw_pitch == 600);
+         p.toggle_anf();
+         p.cycle_apf();
+         p.cycle_apf();
+         check("APF key", p.rx.apf == 2 && gtk_widget_get_visible(p.b_apf)
+                              && label(p.k_apf.value) == "30 Hz");
+         p.cycle_pitch();
+         check("PITCH key", p.rx.cw_pitch == 650 && p.scope->cw_pitch == 650
+                                && label(p.k_pitch.value) == "650 Hz");
+         p.set_cw_pitch(600);
+         p.toggle_floor();
+         check("FLOOR HOLD", !p.scope->auto_floor && label(p.k_floor.value) == "HOLD");
+         held_floor = p.scope->floor;
+         p.set_freq(14'030'000);
+     }},
+    {1500, [](Panel &p) {
+         check("floor held across a retune", p.scope->floor == held_floor);
+         p.toggle_floor();
+         check("FLOOR AUTO", p.scope->auto_floor && label(p.k_floor.value) == "AUTO");
+         // the simulated band has CW stations on a 500 Hz grid, each up to 100 Hz off it
+         const std::optional<double> moved = p.zero_beat(14'030'000.0, 1500);
+         std::printf("     zero-beat onto a station: %+.0f Hz to %lld\n", moved.value_or(0.0),
+                     static_cast<long long>(vfo_freq(p)));
+         check("zero-beat finds a CW station", moved.has_value() && vfo_freq(p) != 14'030'000);
+     }},
+    {1500, [](Panel &p) {
+         const std::optional<double> again = p.zero_beat();
+         std::printf("     zero-beat again: %+.0f Hz\n", again.value_or(1e9));
+         check("zero-beat lands on the signal (a second SPOT moves < 5 Hz)",
+               again && std::fabs(*again) < 5 && p.scope->floor > -200);
+         p.cycle_apf();
+         p.cycle_apf();
+         check("APF off", p.rx.apf == 0 && !gtk_widget_get_visible(p.b_apf));
          p.set_mode(Mode::USB);
          p.start_demo("qmx");
      }},
