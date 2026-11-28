@@ -17,6 +17,11 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <climits>
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#endif
 
 #include <glib-unix.h>
 
@@ -280,19 +285,75 @@ int free_udp_port()
     return port;
 }
 
+/// The directory this program is in, with its closing '/'; empty if unknown.
+std::string exe_dir()
+{
+    char buf[4096];
+#ifdef __APPLE__
+    uint32_t size = sizeof buf;
+    char real[PATH_MAX];
+    ssize_t n = _NSGetExecutablePath(buf, &size) == 0 && realpath(buf, real) ? ssize_t(strlen(real)) : 0;
+    if (n > 0)
+        memcpy(buf, real, size_t(n));
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+#endif
+    if (n <= 0)
+        return "";
+    std::string dir(buf, size_t(n));
+    dir.erase(dir.rfind('/') + 1);
+    return dir;
+}
+
 /// `rigface-sim`, which is installed next to this program.
 std::string sim_path()
 {
-    char buf[4096];
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n > 0) {
-        std::string dir(buf, size_t(n));
-        dir.erase(dir.rfind('/') + 1);
-        if (access((dir + "rigface-sim").c_str(), X_OK) == 0)
-            return dir + "rigface-sim";
-    }
+    const std::string dir = exe_dir();
+    if (!dir.empty() && access((dir + "rigface-sim").c_str(), X_OK) == 0)
+        return dir + "rigface-sim";
     return "rigface-sim";                  // look on PATH
 }
+
+#ifdef __APPLE__
+/// In Rigface.app as packaging/build-macapp.sh makes it, GTK, GStreamer and
+/// GIO are the copies inside the bundle. Point each at its files there, and
+/// away from any installed on this Mac (Homebrew's are built against other
+/// copies of the same libraries, and two GLibs in one process do not mix).
+/// Does nothing for a program run from the build directory.
+void use_bundle()
+{
+    const std::string dir = exe_dir();
+    const std::string tail = "/Contents/MacOS/";
+    if (dir.size() < tail.size() || dir.compare(dir.size() - tail.size(), tail.size(), tail) != 0)
+        return;
+    const std::string res = dir.substr(0, dir.size() - 6) + "Resources";
+    if (access((res + "/lib/gstreamer-1.0").c_str(), R_OK) != 0)
+        return;
+    auto set = [](const char *name, const std::string &value) { setenv(name, value.c_str(), 1); };
+    // GStreamer: only the bundled plugins, read in this process (no scanner
+    // program to ship), their list kept in the user's cache
+    for (const char *name : {"GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH",
+                             "GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0", "GST_REGISTRY",
+                             "GTK_PATH", "GTK_THEME", "GIO_EXTRA_MODULES"})
+        unsetenv(name);
+    set("GST_PLUGIN_SYSTEM_PATH_1_0", res + "/lib/gstreamer-1.0");
+    set("GST_REGISTRY_FORK", "no");
+    if (const char *home = getenv("HOME")) {
+        const std::string cache = std::string(home) + "/Library/Caches/io.github.rigface";
+        mkdir(cache.c_str(), 0755);
+        set("GST_REGISTRY_1_0", cache + "/gst-registry.bin");
+    }
+    set("GIO_MODULE_DIR", res + "/lib/gio/modules");
+    set("GSETTINGS_SCHEMA_DIR", res + "/share/glib-2.0/schemas");
+    set("GDK_PIXBUF_MODULE_FILE", res + "/lib/gdk-pixbuf-2.0/loaders.cache");
+    set("GTK_EXE_PREFIX", res);
+    set("GTK_DATA_PREFIX", res);
+    set("XDG_DATA_DIRS", res + "/share");
+    // the certificate authorities for the POTA feed (see https_get)
+    if (access((res + "/etc/cert.pem").c_str(), R_OK) == 0)
+        set("RIGFACE_CA_FILE", res + "/etc/cert.pem");
+}
+#endif
 
 /// Start the simulator. With out_fd its standard output comes back on a pipe,
 /// otherwise it is discarded. Returns 0 if it could not be started.
@@ -3136,6 +3197,14 @@ void Panel::save_config()
 
 // ---- command line ----------------------------------------------------------------------
 
+#ifdef __APPLE__
+#define QMX_TTY "/dev/cu.usbmodem14201"
+#define SINK_EXAMPLE "osxaudiosink device=73"
+#else
+#define QMX_TTY "/dev/ttyACM0"
+#define SINK_EXAMPLE "alsasink device=hw:1"
+#endif
+
 static void usage(FILE *to)
 {
     std::fputs(
@@ -3149,11 +3218,11 @@ static void usage(FILE *to)
         "options:\n"
         "  -h, --help        show this help message and exit\n"
         "  --radio ADDR      network address of an HPSDR radio, or 'qmx' /\n"
-        "                    'qmx:/dev/ttyACM0' for a QMX on USB (default: discover)\n"
+        "                    'qmx:" QMX_TTY "' for a QMX on USB (default: discover)\n"
         "  --demo [{hpsdr,qmx}]\n"
         "                    run against a built-in simulated band (optionally as a QMX)\n"
         "  --rate RATE       sample rate / scope span\n"
-        "  --audio-sink GST  GStreamer sink, e.g. 'alsasink device=hw:1'\n"
+        "  --audio-sink GST  GStreamer sink, e.g. '" SINK_EXAMPLE "'\n"
         "  --rigctld-port PORT\n"
         "                    serve the Hamlib rigctld protocol on this TCP port\n"
         "                    (default 4532; 0 turns it off)\n",
@@ -3162,6 +3231,9 @@ static void usage(FILE *to)
 
 int run_app(int argc, char **argv)
 {
+#ifdef __APPLE__
+    use_bundle();
+#endif
     Args args;
     auto fail = [](const std::string &why) {
         std::fprintf(stderr, "rigface: %s\n", why.c_str());

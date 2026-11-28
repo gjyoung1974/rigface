@@ -1,6 +1,6 @@
 # Rigface
 
-A Linux Desktop GTK4 GUI for SDR transceivers: big frequency readout,  
+A Linux and macOS desktop GTK4 GUI for SDR transceivers: big frequency readout,  
 S-meter, spectrum scope with waterfall, band/mode/filter keys.
 
 ![Rigface receiving an SSB signal on 40m](docs/screenshot.png)
@@ -148,7 +148,7 @@ Tuning stops at the transverter's band edges. Turn TX off for a receive-only
 converter and the panel will not transmit there. Stored as `xvtr`.
 
 **RADIO → Audio devices…** chooses the speaker and microphone from the
-devices PipeWire, PulseAudio or ALSA report (stored as GStreamer element
+devices PipeWire, PulseAudio or ALSA (macOS: Core Audio) report (stored as GStreamer element
 descriptions in `audio_sink` / `audio_source`; one written there by hand
 shows up as "Custom" and is kept).
 
@@ -211,7 +211,7 @@ demodulates it here. What is different from an HPSDR radio:
   sets its own RF gain and output power, and has no FM, so the RF and PWR
   sliders and the FM key are hidden; SPAN is greyed out.
 - Needs firmware with the CAT commands above (written against the 1_04_004
-  CAT manual). The user must be allowed to open the serial port
+  CAT manual). On Linux the user must be allowed to open the serial port
   (`sudo usermod -aG dialout $USER`, then log in again).
 
 These are set in **RADIO → QMX settings…**: the serial port (automatic by
@@ -267,7 +267,7 @@ as the key port, since asserting DTR on it can key the radio. Config keys:
 The same things as config keys: `qmx_port` (empty = find the radio on USB),
 `qmx_iq_swap` (true if the scope is mirrored), `qmx_smeter_cal`
 (dBm at ADC full scale; the default is a guess), `qmx_audio_in` /
-`qmx_audio_out` (GStreamer elements replacing direct ALSA access to the QMX
+`qmx_audio_out` (GStreamer elements replacing direct access to the QMX
 card, e.g. a `pipewiresrc target-object=...` if the desktop sound server
 holds it).
 
@@ -293,16 +293,97 @@ leaves out; an empty menu text is refused.
     make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
     make appimage        # rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
 
+## macOS
+
+`Rigface.app` needs macOS 15 or newer, on Apple silicon (arm64) or Intel
+(x86_64); take the `.dmg` for your processor. It is self-contained: it
+carries its own GTK and GStreamer, so nothing else needs installing (no
+Homebrew, no Xcode). Open the `.dmg` (see [Downloads](#downloads)) and drag
+Rigface to Applications. A QMX needs only its USB cable: macOS has the
+drivers for its serial port and sound card.
+
+Rigface is a zero-budget open source program, so the app is not signed or
+notarized with a paid Apple developer certificate. Because of that, macOS
+Gatekeeper refuses to open it the first time, and you have to tell it to run
+the app anyway, following Apple's procedure in
+[Open a Mac app from an unknown developer](https://support.apple.com/en-us/102445):
+try to open Rigface once, then go to System Settings → Privacy & Security,
+scroll down to Security and press **Open Anyway** (the button is there for
+about an hour after the refused attempt). This is needed only once. From a
+terminal, `xattr -dr com.apple.quarantine /Applications/Rigface.app` does the
+same.
+
+What differs from Linux:
+
+- Sound goes through Core Audio (`osxaudiosink` / `osxaudiosrc`).
+  **RADIO → Audio devices…** lists the Mac's devices and stores the chosen
+  one by its unique ID, so it survives replugging.
+- macOS asks once for the **microphone** (for transmit audio, and for a QMX's
+  receive I/Q, which arrives as a USB sound card) and for the **local
+  network** (finding an HPSDR radio). Started from a terminal, it is the
+  terminal that is asked. If the scope stays empty or no radio is found, look
+  under System Settings → Privacy & Security.
+- A QMX is found on USB as `/dev/cu.usbmodem…`, and its sound card through
+  Core Audio; no group membership is needed for the serial port. To name the
+  port yourself: `--radio qmx:/dev/cu.usbmodem14201`. A CW key adapter shows
+  up as `/dev/cu.usbserial…` (FTDI) or `/dev/cu.wchusbserial…` (CH340).
+- F1–F8 for the CW memories need `fn` held unless "Use F1, F2, etc. keys as
+  standard function keys" is on in System Settings → Keyboard.
+- If macOS makes the QMX the default output, receive audio is played into
+  the radio: choose the speakers in RADIO → Audio devices… or in Sound
+  settings.
+- Command-line options go after the program inside the app:
+  `/Applications/Rigface.app/Contents/MacOS/rigface --demo`.
+
+The simulator, the unit tests and the smoke test pass on macOS (Apple
+silicon, GTK 4.24, GStreamer 1.28), and so do the hardware tests on a real
+QMX (firmware 1_04_009, 20–10 m): receive, transmit, CW, split and the
+configuration menu. An Intel Mac is built and started by CI but has not been
+tried on a radio. If a QMX or its sound card is not found, set the serial
+port and the I/Q source and transmit sink by hand in
+**RADIO → QMX settings…**.
+
+### Building on macOS
+
+With the Xcode command line tools and [Homebrew](https://brew.sh):
+
+    brew install make pkg-config gtk4 gstreamer glib-networking librsvg
+    gmake                # build/rigface and build/rigface-sim, using Homebrew's libraries
+    ./build/rigface --demo
+    gmake test           # and gmake check, as above
+    gmake app            # build/Rigface.app, self-contained
+    gmake dmg            # that, in build/rigface-<version>-macos-<arch>.dmg
+
+(`gmake` is Homebrew's GNU Make 4; the `make` that comes with Xcode is 3.81,
+which also builds it.) `gmake app` copies the libraries and GStreamer
+plugins the program uses out of Homebrew into the bundle and points it at
+them (`packaging/macbundle.py`, which needs `python3`; it comes with the
+Xcode command line tools); their licences go along in
+`Contents/Resources/licenses`. The app is for the processor it was built on
+and for the build machine's major macOS version or newer, which is how
+Homebrew builds its libraries. It is signed ad hoc; with
+`CODESIGN_IDENTITY="Developer ID Application: …"` set it is signed with that
+certificate and the hardened runtime, for notarising with
+`xcrun notarytool` (not tried: it needs a paid Apple developer account).
+
+With a QMX on a **dummy load** (these transmit), `gmake hwtest` builds
+`build/hw_qmx`, which tests the driver against the radio, and
+`python3 tests/hw_gui.py` drives the real front panel through its rigctld
+port; the stages are listed at the top of `tests/hw_qmx.cpp`.
+
 ## Downloads
 
-Every push and pull request is built and tested by GitHub Actions (the smoke
-test under Xvfb), and the packages are attached to the run; pushing a `v*`
+Every push and pull request is built and tested by GitHub Actions (on Linux
+with the smoke test under Xvfb; on macOS the app is started with Homebrew
+out of reach), and the packages are attached to the run; pushing a `v*`
 tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
 
 - `rigface_<version>_<distro>_<arch>.deb` for Debian 12 (also Raspberry Pi
   OS 64-bit) and 13, and Ubuntu 24.04 and 26.10, on amd64 and arm64;
   and Debian 13 on riscv64. Install the one for your release with
   `sudo apt install ./rigface_*.deb`.
+- `rigface-<version>-macos-<arch>.dmg` for Macs with Apple silicon (arm64)
+  and Intel (x86_64), macOS 15 or newer: see [macOS](#macos).
 - `rigface-<version>-<arch>.AppImage` for x86_64, aarch64 and riscv64, which
   carries its own GTK and GStreamer and runs on Debian bookworm, Ubuntu 24.04
   or anything newer: `chmod +x rigface-*.AppImage && ./rigface-*.AppImage`.
@@ -329,4 +410,6 @@ RIT from the panel (RIT set on the radio is followed), and `TA` tone
 steering, which is for programs that make their own FSK tones (WSJT-X's
 audio goes to the QMX's DIGI mode instead). The QMX's power reading (`PC`)
 is shown as the manual describes it (tenths of a watt); on firmware 1_04_009
-a CW carrier reads 12.5 W and DIGI reads 0, which is not yet explained.
+a CW carrier reads 12.5 W on 20, 17 and 15 m, which is not yet explained.
+DIGI makes power only once the audio is above about 80 % of full scale (the
+radio's rise threshold), and reads 0 below it.

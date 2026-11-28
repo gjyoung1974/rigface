@@ -3,10 +3,13 @@
 #   build      every distribution x amd64/arm64 (not Ubuntu 26.04: its
 #              GStreamer 1.28.2 crashes in gst_device_monitor_stop): build, unit tests, the GUI
 #              smoke test under Xvfb, and a .deb for that distribution
+#   macos      arm64 and x86_64: build, unit tests, and a self-contained
+#              Rigface.app in a .dmg, started with Homebrew out of reach
+#              (no GUI smoke test: untried on a hosted runner)
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
-#   release    on a v* tag: every .deb and AppImage, and SHA256SUMS, as
+#   release    on a v* tag: every .deb, AppImage and .dmg, and SHA256SUMS, as
 #              assets of a GitHub release
 #
 # Packages are named rigface_<version>_<distro>_<arch>.deb; the version is
@@ -103,6 +106,42 @@ jobs:
         with:
           name: rigface-deb-${{ matrix.distro.tag }}-${{ matrix.arch.name }}
           path: build/rigface_*.deb
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x86_64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Install dependencies
+        run: brew install make pkg-config gtk4 gstreamer glib-networking librsvg
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: gmake -j"$(sysctl -n hw.ncpu)"
+      - name: Unit tests
+        run: gmake test
+      - name: App and disk image
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          gmake dmg
+          plutil -lint build/Rigface.app/Contents/Info.plist
+          codesign --verify --deep --strict build/Rigface.app
+      - name: Start it with Homebrew out of reach
+        # every library must come from the bundle: reading Homebrew is refused
+        run: |
+          sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))' \
+            build/Rigface.app/Contents/MacOS/rigface --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-macos-${{ matrix.arch }}
+          path: build/rigface-*.dmg
           if-no-files-found: error
 
   riscv64:
@@ -250,7 +289,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, riscv64, appimage, appimage-test]
+    needs: [build, macos, riscv64, appimage, appimage-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
