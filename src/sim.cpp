@@ -361,6 +361,8 @@ int serve(int port, const std::string &host, bool verbose, int parent)
     double next_t = 0.0;
     double last_ep2 = 0.0;
     int cc_addr = 0;
+    int drive = 0;                         // 0..255, as the client set it
+    double tx_level = 0.0;                 // envelope of the transmit samples, decaying
     const uint8_t mac[6] = {0x00, 0x1c, 0xc0, 0xa2, 0x13, 0xdd};
     if (verbose) {
         std::printf("simulated Radioberry listening on %s:%d\n", host.c_str(), port);
@@ -416,6 +418,8 @@ int serve(int port, const std::string &host, bool verbose, int parent)
                         } else if (reg == 2) {
                             band.rx_freq = (int64_t(d[off + 4]) << 24) | (d[off + 5] << 16)
                                            | (d[off + 6] << 8) | d[off + 7];
+                        } else if (reg == 9) {
+                            drive = d[off + 4];
                         } else if (reg == 10 && (d[off + 7] & 0x40)) {
                             band.gain = (d[off + 7] & 0x3F) - 12;
                         }
@@ -425,6 +429,7 @@ int serve(int port, const std::string &host, bool verbose, int parent)
                                 const int16_t re = int16_t((s[4] << 8) | s[5]);
                                 const int16_t im = int16_t((s[6] << 8) | s[7]);
                                 tx.emplace_back(re / 32768.0f, im / 32768.0f);
+                                tx_level = std::max(double(std::abs(tx.back())), tx_level * 0.999);
                             }
                         }
                     }
@@ -465,6 +470,7 @@ int serve(int port, const std::string &host, bool verbose, int parent)
             }
         } else {
             tx.clear();
+            tx_level = 0.0;
             x = band.generate(n);
         }
         bool overflow = false;
@@ -480,8 +486,14 @@ int serve(int port, const std::string &host, bool verbose, int parent)
                 uint8_t *frame = pkt + 8 + 512 * f;
                 frame[0] = frame[1] = frame[2] = 0x7f;
                 frame[3] = uint8_t((cc_addr << 3) | int(mox));
-                frame[4] = cc_addr == 0 ? uint8_t(overflow) : 0;
-                frame[7] = 73;
+                // like a Hermes: forward and reverse power sensors (AIN1, AIN2),
+                // the power following drive x envelope squared
+                const double fwd = mox ? std::pow(drive / 255.0 * std::min(1.0, tx_level), 2) : 0.0;
+                const int ain1 = int(std::lround(4095 * fwd)), ain2 = int(std::lround(4095 * fwd * 0.04));
+                frame[4] = cc_addr == 0 ? uint8_t(overflow) : cc_addr == 2 ? uint8_t(ain2 >> 8) : 0;
+                frame[5] = cc_addr == 2 ? uint8_t(ain2) : 0;
+                frame[6] = cc_addr == 1 ? uint8_t(ain1 >> 8) : 0;
+                frame[7] = cc_addr == 0 ? 73 : cc_addr == 1 ? uint8_t(ain1) : 0;
                 cc_addr = (cc_addr + 1) % 4;
                 std::memcpy(frame + 8, raw.data() + size_t(p * 2 + f) * 504, 504);
             }

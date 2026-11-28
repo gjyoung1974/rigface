@@ -179,7 +179,13 @@ int64_t FreqDisplay::place_at(const std::optional<double> &x) const
 
 void FreqDisplay::draw(cairo_t *cr, int w, int h)
 {
-    const double size = std::min(h * 0.82, (w - 12) / 5.8);
+    // at least 8 digits (10 MHz), more above 99.999.999 Hz (transverters)
+    std::string s = std::to_string(std::max<int64_t>(0, std::min<int64_t>(99'999'999'999, freq)));
+    if (s.size() < 8)
+        s.insert(0, 8 - s.size(), '0');
+    const int nd = int(s.size());
+    const int ndots = (nd - 1) / 3;
+    const double size = std::min(h * 0.82, (w - 12) / (0.64 * nd + 0.30 * ndots + 0.08));
     const double cw = 0.64 * size, dw = 0.30 * size;
     const double base = h / 2.0 + size * 0.36;
     font(cr, size);
@@ -188,29 +194,29 @@ void FreqDisplay::draw(cairo_t *cr, int w, int h)
         text(cr, *entry + "_", w - 6, base, 1.0);
         return;
     }
-    const std::string s =
-        fmt("%08lld", static_cast<long long>(std::max<int64_t>(0, std::min<int64_t>(99999999, freq))));
     const int lead = int(std::min(s.find_first_not_of('0'), s.size()));
-    double x = w - 6 - (8 * cw + 2 * dw);
+    double x = w - 6 - (nd * cw + ndots * dw);
     const int64_t hover = place_at(pointer_.px);
     cells_.clear();
     const double r = tx ? 1.0 : 0.96, g = tx ? 0.45 : 0.98, b = tx ? 0.4 : 1.0;
-    int64_t place = 10'000'000;
-    for (int i = 0; i < 8; ++i, place /= 10) {
+    int64_t place = 1;
+    for (int i = 1; i < nd; ++i)
+        place *= 10;
+    for (int i = 0; i < nd; ++i, place /= 10) {
         cells_.push_back({x, x + cw, place});
         if (place == hover) {
             cairo_set_source_rgba(cr, 0.25, 0.55, 1.0, 0.28);
             cairo_rectangle(cr, x + 1, base - size * 0.8, cw - 2, size * 0.92);
             cairo_fill(cr);
         }
-        if (i >= lead || i == 7) {
+        if (i >= lead || i == nd - 1) {
             // the last three digits are drawn a little dimmer, as on a rig
-            cairo_set_source_rgba(cr, r, g, b, i < 5 ? 1.0 : 0.72);
-            const std::string ch(1, s[i]);
+            cairo_set_source_rgba(cr, r, g, b, i < nd - 3 ? 1.0 : 0.72);
+            const std::string ch(1, s[size_t(i)]);
             text(cr, ch, x + (cw - advance(cr, ch)) / 2, base);
         }
         x += cw;
-        if (i == 1 || i == 4) {
+        if (i < nd - 1 && (nd - 1 - i) % 3 == 0) {
             if (i >= lead) {
                 cairo_set_source_rgba(cr, r, g, b, 0.9);
                 text(cr, ".", x + dw * 0.18, base);
@@ -239,6 +245,10 @@ std::string Meter::s_text(double dbm)
 
 void Meter::draw(cairo_t *cr, int w, int h)
 {
+    if (tx && drive) {
+        draw_drive(cr, w, h);
+        return;
+    }
     const double x0 = 26.0, x1 = w - 8.0;
     const double span = x1 - x0;
     const double bar_y = h * 0.42, bar_h = h * 0.22;
@@ -314,6 +324,165 @@ void Meter::draw(cairo_t *cr, int w, int h)
     }
 }
 
+/// The two transmit bars: DRV above, ALC below, each with its scale under it.
+void Meter::draw_drive(cairo_t *cr, int w, int h)
+{
+    const Drive &d = *drive;
+    const double x0 = 30.0, x1 = w - 8.0, span = x1 - x0;
+    const double bar_h = std::max(8.0, h * 0.15);
+    const int nseg = 48;
+    const double sw = span / nseg;
+    auto bar = [&](double y, double frac, double held, double warn, double alarm,
+                   const double lit_ok[3]) {
+        for (int i = 0; i < nseg; ++i) {
+            const double pos = (i + 0.5) / nseg;
+            const bool lit = pos <= frac;
+            const double *c = lit_ok;
+            const double amber[3] = {1.0, 0.72, 0.2}, red[3] = {1.0, 0.25, 0.2};
+            if (pos > alarm)
+                c = red;
+            else if (pos > warn)
+                c = amber;
+            if (lit)
+                cairo_set_source_rgb(cr, c[0], c[1], c[2]);
+            else
+                cairo_set_source_rgb(cr, c[0] * 0.18, c[1] * 0.18, c[2] * 0.18 + 0.03);
+            cairo_rectangle(cr, x0 + i * sw, y, sw - 1.5, bar_h);
+            cairo_fill(cr);
+        }
+        if (held > 0.005) {                // the held peak: a bright tick
+            const double hx = x0 + span * std::min(1.0, held);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_rectangle(cr, hx - 1, y - 1, 2, bar_h + 2);
+            cairo_fill(cr);
+        }
+    };
+    auto scale = [&](double y, std::initializer_list<std::pair<double, const char *>> marks) {
+        font(cr, 9, false);
+        cairo_set_source_rgb(cr, 0.6, 0.66, 0.74);
+        for (const auto &[pos, lab] : marks)
+            text(cr, lab, x0 + span * pos, y, pos >= 1.0 ? 1.0 : pos <= 0.0 ? 0.0 : 0.5);
+    };
+
+    const double y1 = h * 0.06, y2 = h * 0.44;
+    const double cyan[3] = {0.45, 0.85, 1.0}, green[3] = {0.35, 0.9, 0.5};
+    bar(y1, std::clamp(d.drv, 0.0, 1.0), d.drv_peak, DRV_WARN, 0.95, cyan);
+    bar(y2, std::clamp(d.alc_db / ALC_FULL, 0.0, 1.0), 0.0, ALC_WARN / ALC_FULL * 0.5,
+        ALC_WARN / ALC_FULL, green);
+    font(cr, 10);
+    cairo_set_source_rgb(cr, 0.95, 0.4, 0.35);
+    text(cr, "DRV", 1, y1 + bar_h - 1);
+    text(cr, "ALC", 1, y2 + bar_h - 1);
+    scale(y1 + bar_h + 10, {{0.0, "0"}, {0.25, "25"}, {0.5, "50"}, {0.75, "75"}, {1.0, "100%"}});
+    scale(y2 + bar_h + 10, {{0.0, "0"}, {0.25, "5"}, {0.5, "10"}, {0.75, "15"}, {1.0, "20 dB"}});
+
+    font(cr, 11);
+    const bool heavy = d.alc_db > ALC_WARN, hot = d.drv_peak > 0.95;
+    cairo_set_source_rgb(cr, heavy || hot ? 1.0 : 0.8, heavy || hot ? 0.45 : 0.86,
+                         heavy || hot ? 0.35 : 0.93);
+    const std::string left = fmt("DRV %d%%  ALC %.0f dB", int(std::lround(d.drv_peak * 100)), d.alc_db)
+                             + (heavy ? "  MIC HOT" : hot ? "  FULL DRIVE" : "");
+    text(cr, left, 1, h - 2);
+    if (d.text) {
+        cairo_set_source_rgb(cr, 0.55, 0.62, 0.7);
+        text(cr, *d.text, x1, h - 2, 1.0);
+    }
+}
+
+// ---- TxScope -------------------------------------------------------------------
+
+TxScope::TxScope()
+{
+    widget = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(widget), 330);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(widget), 58);
+    set_draw(widget, this, &TxScope::draw);
+}
+
+void TxScope::clear()
+{
+    db.reset();
+    peak_.reset();
+    queue_draw();
+}
+
+void TxScope::push(const std::vector<float> &power, int rate)
+{
+    const size_t n = power.size();
+    if (n < 2 || rate <= 0)
+        return;
+    std::vector<double> col(COLS, 1e-20);
+    for (int c = 0; c < COLS; ++c) {       // the strongest bin in each column's span
+        const double f0 = -span / 2 + span * c / COLS, f1 = -span / 2 + span * (c + 1) / COLS;
+        const long b0 = std::lround(f0 / rate * double(n) + double(n) / 2);
+        const long b1 = std::max(b0 + 1, std::lround(f1 / rate * double(n) + double(n) / 2));
+        for (long b = std::max(0L, b0); b < std::min(long(n), b1); ++b)
+            col[size_t(c)] = std::max(col[size_t(c)], double(power[size_t(b)]));
+    }
+    std::vector<double> level(COLS);
+    for (int c = 0; c < COLS; ++c)
+        level[size_t(c)] = 10 * std::log10(col[size_t(c)]);
+    if (!db) {
+        db = level;
+        peak_ = level;
+    } else {
+        for (int c = 0; c < COLS; ++c) {
+            (*db)[size_t(c)] += 0.5 * (level[size_t(c)] - (*db)[size_t(c)]);
+            (*peak_)[size_t(c)] = std::max(level[size_t(c)], (*peak_)[size_t(c)] - 0.6);
+        }
+    }
+    queue_draw();
+}
+
+void TxScope::draw(cairo_t *cr, int w, int h)
+{
+    cairo_set_source_rgb(cr, 0.012, 0.03, 0.07);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_fill(cr);
+    const double top = 0.0, bottom = -90.0;
+    auto fy = [&](double v) { return std::clamp(h * (top - v) / (top - bottom), 0.0, double(h)); };
+    cairo_set_line_width(cr, 1);
+    font(cr, 8, false);
+    for (double g = -20; g > bottom; g -= 20) {
+        const double y = std::nearbyint(fy(g)) + 0.5;
+        cairo_set_source_rgba(cr, 0.5, 0.65, 0.9, 0.13);
+        cairo_move_to(cr, 0, y);
+        cairo_line_to(cr, w, y);
+        cairo_stroke(cr);
+        cairo_set_source_rgba(cr, 0.6, 0.68, 0.78, 0.6);
+        text(cr, fmt("%d", int(g)), 2, y - 1);
+    }
+    for (double k = -span / 2 + 1000; k < span / 2; k += 1000) {   // 1 kHz ticks
+        const double x = std::nearbyint((k / span + 0.5) * w) + 0.5;
+        cairo_set_source_rgba(cr, 0.5, 0.65, 0.9, k == 0 ? 0.5 : 0.1);
+        cairo_move_to(cr, x, 0);
+        cairo_line_to(cr, x, h);
+        cairo_stroke(cr);
+    }
+    if (db) {
+        const double cw = double(w) / COLS;
+        cairo_move_to(cr, 0, h);
+        for (int c = 0; c < COLS; ++c)
+            cairo_line_to(cr, (c + 0.5) * cw, fy((*db)[size_t(c)]));
+        cairo_line_to(cr, w, h);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, 1.0, 0.35, 0.3, live ? 0.45 : 0.18);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 0.7, 0.65, live ? 0.95 : 0.35);
+        cairo_stroke(cr);
+        if (peak_) {
+            for (int c = 0; c < COLS; ++c)
+                (c ? cairo_line_to : cairo_move_to)(cr, (c + 0.5) * cw, fy((*peak_)[size_t(c)]));
+            cairo_set_source_rgba(cr, 1.0, 0.78, 0.3, live ? 0.6 : 0.2);
+            cairo_stroke(cr);
+        }
+    }
+    font(cr, 9);
+    cairo_set_source_rgba(cr, 0.7, 0.76, 0.84, live ? 0.9 : 0.5);
+    text(cr, "TX MONITOR", w - 4, 10, 1.0);
+    text(cr, fmt("\xc2\xb1%g kHz", span / 2000), w - 4, h - 3, 1.0);
+}
+
 // ---- Scope ---------------------------------------------------------------------
 
 Scope::Scope(OnTune on_tune, OnStep on_step)
@@ -330,7 +499,7 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                      G_CALLBACK(+[](GtkGestureDrag *, double x, double y, gpointer data) {
                          auto *self = static_cast<Scope *>(data);
                          // parens: commas inside a macro argument
-                         self->drag_ = (Drag{x, self->center, false, self->grab_at(x, y),
+                         self->drag_ = (Drag{x, y, self->center, false, self->grab_at(x, y),
                                              self->pass_lo, self->pass_hi});
                      }),
                      this);
@@ -341,7 +510,7 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                              return;
                          Drag &dr = *self->drag_;
                          const double dhz = dx * self->hz_per_px();
-                         if (dr.grab == Grab::PAN) {
+                         if (dr.grab == Grab::PAN || dr.grab == Grab::SPOT) {
                              if (!dr.moved && std::fabs(dx) <= 5)
                                  return;
                              dr.moved = true;
@@ -363,7 +532,11 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                      G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer data) {
                          auto *self = static_cast<Scope *>(data);
                          if (self->drag_ && !self->drag_->moved) {
-                             if (self->drag_->grab == Grab::SHIFT) {
+                             if (self->drag_->grab == Grab::SPOT) {
+                                 if (const auto i = self->spot_at(self->drag_->x, self->drag_->y);
+                                     i && self->on_spot)
+                                     self->on_spot(*i);
+                             } else if (self->drag_->grab == Grab::SHIFT) {
                                  // the shift strip does not tune; double-click it to reset
                                  const int64_t now = g_get_monotonic_time();
                                  int dbl_ms = 400;
@@ -409,6 +582,7 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                          gtk_widget_set_cursor_from_name(
                              self->widget, g == Grab::LO || g == Grab::HI ? "col-resize"
                                            : g == Grab::SHIFT             ? "grab"
+                                           : g == Grab::SPOT              ? "pointer"
                                                                           : nullptr);
                      }),
                      this);
@@ -523,8 +697,18 @@ double Scope::hz_per_px() const
 
 /// What a press at (x, y) would grab: a passband edge anywhere in the spectrum,
 /// the shift strip along the top of the passband, or else the whole display.
+std::optional<size_t> Scope::spot_at(double x, double y) const
+{
+    for (auto f = flags_.rbegin(); f != flags_.rend(); ++f)
+        if (f->x0 <= x && x <= f->x1 && f->y0 <= y && y <= f->y1)
+            return f->index;
+    return std::nullopt;
+}
+
 Scope::Grab Scope::grab_at(double x, double y) const
 {
+    if (on_spot && spot_at(x, y))
+        return Grab::SPOT;
     if (!on_passband || y < 0 || y >= spec_h_)
         return Grab::PAN;
     const double w = std::max(1, gtk_widget_get_width(widget));
@@ -780,12 +964,19 @@ void Scope::draw(cairo_t *cr, int w, int h)
         text(cr, pitch, px, HANDLE_H + 13);
     }
 
-    // cursor frequency readout
-    if (pointer_.px && live) {
+    draw_spots(cr, w, spec_h);
+
+    // cursor frequency readout, or what a spot flag under the pointer is
+    const std::optional<size_t> over =
+        pointer_.px && pointer_.py ? spot_at(*pointer_.px, *pointer_.py) : std::nullopt;
+    if (pointer_.px && (live || over)) {
         font(cr, 11);
         const double f = double(center) + (*pointer_.px / w - 0.5) * rate;
         std::string label = fmt("%.3f kHz", f / 1e3);
-        if (!band_plan.empty()) {          // which part of the band plan it is in
+        if (over) {
+            const ScopeSpot &sp = spots[*over];
+            label = sp.call + "  " + fmt("%.1f", sp.freq / 1e3) + (sp.info.empty() ? "" : "  " + sp.info);
+        } else if (!band_plan.empty()) {          // which part of the band plan it is in
             const char *where = "OUT OF BAND";
             for (const PlanSegment &sgm : band_plan)
                 if (sgm.lo <= f && f < sgm.hi) {
@@ -802,18 +993,77 @@ void Scope::draw(cairo_t *cr, int w, int h)
                 label += std::string("  ") + where;
         }
         const double tw = advance(cr, label);
-        const double tx = std::min(std::max(*pointer_.px + 10, 2.0), w - tw - 8);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
+        const double tx = std::max(2.0, std::min(*pointer_.px + 10, w - tw - 8));
+        const double ty = over ? std::min(spec_h - 20.0, *pointer_.py + 14) : 4.0;
+        cairo_save(cr);
+        cairo_translate(cr, 0, ty - 4);
+        cairo_set_source_rgba(cr, 0, 0, 0, over ? 0.85 : 0.7);
         cairo_rectangle(cr, tx - 4, 4, tw + 8, 17);
         cairo_fill(cr);
         cairo_set_source_rgb(cr, 1.0, 0.85, 0.3);
         text(cr, label, tx, 17);
+        cairo_restore(cr);
     }
 
     if (!live) {
         font(cr, 15);
         cairo_set_source_rgba(cr, 0.7, 0.76, 0.84, 0.8);
         text(cr, message, w / 2.0, spec_h / 2.0, 0.5);
+    }
+}
+
+/// Spots: a flag with the callsign along the top of the spectrum, in up to
+/// three rows so neighbours do not cover each other, on a faint pole down to
+/// the frequency. Spots that do not fit get the pole only.
+void Scope::draw_spots(cairo_t *cr, int w, int spec_h)
+{
+    flags_.clear();
+    if (spots.empty())
+        return;
+    std::vector<size_t> order;
+    const double lo = double(center) - rate / 2.0, hi = double(center) + rate / 2.0;
+    for (size_t i = 0; i < spots.size(); ++i)
+        if (lo <= spots[i].freq && spots[i].freq <= hi)
+            order.push_back(i);
+    std::sort(order.begin(), order.end(),
+              [&](size_t a, size_t b) { return spots[a].freq < spots[b].freq; });
+    constexpr int ROWS = 3, FLAG_H = 13;
+    double row_end[ROWS];
+    std::fill(std::begin(row_end), std::end(row_end), -1e9);
+    font(cr, 9);
+    cairo_set_line_width(cr, 1);
+    const std::optional<size_t> hover =
+        pointer_.px && pointer_.py ? spot_at(*pointer_.px, *pointer_.py) : std::nullopt;
+    for (size_t i : order) {
+        const ScopeSpot &sp = spots[i];
+        const double x = std::nearbyint((sp.freq - double(center)) / rate * w + w / 2.0) + 0.5;
+        const double tw = advance(cr, sp.call) + 6;
+        const double r = sp.pota ? 0.3 : 1.0, g = sp.pota ? 0.88 : 0.68, b = sp.pota ? 0.5 : 0.25;
+        int row = -1;
+        for (int k = 0; k < ROWS && row < 0; ++k)
+            if (x > row_end[k] + 2 && x + tw < w)
+                row = k;
+        const double y0 = HANDLE_H + 3 + (row < 0 ? 0 : row) * (FLAG_H + 2);
+        cairo_set_source_rgba(cr, r, g, b, 0.35);
+        cairo_move_to(cr, x, row < 0 ? HANDLE_H + 3 : y0 + FLAG_H);
+        cairo_line_to(cr, x, spec_h);
+        cairo_stroke(cr);
+        if (row < 0)
+            continue;
+        row_end[row] = x + tw;
+        const bool lit = hover && *hover == i;
+        cairo_set_source_rgba(cr, r * 0.25, g * 0.25, b * 0.25, 0.9);
+        cairo_rectangle(cr, x, y0, tw, FLAG_H);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, r, g, b, lit ? 1.0 : 0.85);
+        cairo_rectangle(cr, x, y0, tw, FLAG_H);
+        if (lit)
+            cairo_fill(cr);
+        else
+            cairo_stroke(cr);
+        cairo_set_source_rgb(cr, lit ? 0.0 : r, lit ? 0.0 : g, lit ? 0.0 : b);
+        text(cr, sp.call, x + 3, y0 + FLAG_H - 3);
+        flags_.push_back({x, y0, x + tw, y0 + FLAG_H, i});
     }
 }
 

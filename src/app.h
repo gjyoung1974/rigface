@@ -25,6 +25,7 @@
 #include "qmx.h"
 #include "radio.h"
 #include "rigctl.h"
+#include "spot_feed.h"
 #include "widgets.h"
 
 namespace rigface {
@@ -53,6 +54,19 @@ struct QmxSettings {
     double keyer_wpm = 20.0;
     bool keyer_swap = false;               // dah on CTS, dit on DSR
 };
+
+/// A transverter: the radio tunes rf - lo for the frequencies rf_lo..rf_hi,
+/// and the panel shows the real (RF) frequency. Stored as `xvtr` in the
+/// settings file. The LO is below the band (low-side injection).
+struct Xvtr {
+    std::string name;                      // its band key, e.g. "2m"
+    int64_t rf_lo = 0, rf_hi = 0;          // Hz
+    int64_t lo = 0;                        // Hz
+    bool tx = true;                        // false: receive converter only
+    int64_t offset() const { return lo; }
+    bool has(int64_t f) const { return rf_lo <= f && f <= rf_hi; }
+};
+constexpr int MAX_XVTRS = 4;
 
 /// A front panel key; `value` is the lower line of the two-line FUNC keys.
 struct Key {
@@ -179,6 +193,36 @@ public:
     void apply_audio_settings(const std::string &sink, const std::string &source);
     void show_audio_settings();
 
+    // ---- spots: POTA and a DX cluster, flags on the scope
+    /// (Re)start the feeds as the settings say (spots_pota, spots_cluster).
+    void start_spots();
+    /// New spots from a feed; replace: the whole POTA list.
+    void on_spots(std::vector<spots::Spot> fresh, bool replace);
+    /// Tune to spot n of spot_list (its mode too, when the spot says).
+    void tune_spot(size_t n);
+    void show_spots_settings();
+    std::vector<spots::Spot> spot_list;    // newest first; the scope's flags, same order
+    std::unique_ptr<SpotFeed> pota_feed, cluster_feed;
+    std::string pota_error, cluster_error; // shown on the status line while set
+
+    // ---- transverters and per-band RF gain
+    std::vector<Xvtr> transverters();
+    /// The transverter covering f, if any.
+    std::optional<Xvtr> xvtr_at(int64_t f);
+    /// What the radio is tuned to for the RF frequency f.
+    int64_t radio_freq(int64_t f) { const auto x = xvtr_at(f); return x ? f - x->offset() : f; }
+    /// f made a frequency the panel can tune: in a transverter's range, or
+    /// the radio's own; from `from`'s transverter, it stops at that range's edge.
+    int64_t clamp_freq(int64_t f, std::optional<int64_t> from = std::nullopt);
+    /// Store transverters (validated: the message, or "" if they were taken).
+    std::string set_transverters(const std::vector<Xvtr> &list);
+    void show_transverters();
+    /// The band key for f: an HF band or a transverter's name, else "".
+    std::string band_name(int64_t f);
+    std::vector<std::pair<std::string, Key>> xvtr_keys;
+    std::string notice;                    // a passing message for the status line ...
+    double notice_until = 0.0;             // ... until then
+
     // ---- rigctld emulation, for WSJT-X and the like
     /// (Re)start the server as the settings say; text for the status line if it failed.
     std::string start_rigctld();
@@ -217,7 +261,8 @@ public:
     GtkWidget *status_label = nullptr, *addr_entry = nullptr;
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
               *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
-              *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr, *b_rit = nullptr;
+              *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr, *b_rit = nullptr,
+              *b_xvtr = nullptr;
     GtkWidget *swr_bar = nullptr;          // the QMX's SWR protection has locked transmit
     GtkWidget *cw_row = nullptr;           // the QMX's CW memories
     std::vector<Key> cw_keys;              // F1..F8
@@ -225,6 +270,7 @@ public:
     std::unique_ptr<FreqDisplay> freq;
     std::unique_ptr<Meter> meter;
     std::unique_ptr<Scope> scope;
+    std::unique_ptr<TxScope> txscope;      // the transmitted spectrum (HPSDR)
     std::vector<std::pair<std::string, Key>> band_keys;        // in BANDS order
     std::vector<std::pair<Mode, Key>> mode_keys;
     std::map<std::string, GtkWidget *> sliders;
@@ -258,8 +304,16 @@ private:
     void stop_sim();
     void open_audio();
     void show_cw_keys();                   // labels and lights of the CW memory keys
+    void show_tx_meter(const std::shared_ptr<Radio> &r);      // DRV / ALC and TX monitor
+    void apply_transverters();             // their band keys and band plan
+    void follow_band_gain();               // RF gain to the band's own
+    void show_spots();                     // spot_list -> the scope's flags
 
     long ticks_ = 0;
+    double drv_peak_ = 0.0, alc_hold_ = 0.0;   // the TX meter's held readings
+    std::string gain_band_;                // the band whose RF gain is in use
+    bool syncing_gain_ = false;            // the RF knob is being set to the band's gain
+    GtkWidget *band_row_ = nullptr;
     std::deque<double> levels_;            // the last second of passband levels, dBFS
     // for zero-beat: the receiver's spectrum, each bin's peak falling back
     // ~15 dB/s, so a keyed CW signal is still there between its elements

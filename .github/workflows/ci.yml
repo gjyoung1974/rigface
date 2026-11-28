@@ -128,7 +128,7 @@ jobs:
               [ -n "$VERSION" ] || unset VERSION
               apt-get update
               apt-get install -y --no-install-recommends $BUILD_DEPS \
-                gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl
+                gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl glib-networking
               git config --global --add safe.directory /src
               make -j"$(nproc)"
               file build/rigface | grep -q "RISC-V"
@@ -175,7 +175,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends $BUILD_DEPS \
             gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl \
-            librsvg2-common adwaita-icon-theme
+            librsvg2-common adwaita-icon-theme glib-networking
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
