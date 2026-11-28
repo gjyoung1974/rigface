@@ -402,6 +402,38 @@ simulator:
 
 Starting the app with `--demo` goes straight to the simulated band.
 
+## Android
+
+An Android version of the front panel is in `android/`: the same operating
+logic (`src/core.cpp`, built with the NDK) under a touch panel written in
+Kotlin and Jetpack Compose, for phones and tablets on Android 9 or later. It
+is built from source; there is no download yet. **So far it has only been run
+in an emulator, with the demo band.**
+
+- **HPSDR radios** work over the network as on the desktop: **RADIO**, then an
+  address or **Search the network**. Android 17 asks once whether Rigface may
+  reach devices on the local network.
+- **Demo** runs the simulated band inside the app.
+- **A QMX on USB** needs no driver: plug it into the USB-C port (the device
+  must be a USB host, as nearly all are) and Android asks whether Rigface may
+  use it. The app talks to the CAT port itself and uses the radio's sound
+  card for the I/Q in and your voice out; the receiver plays through the
+  speaker or headphones. **The QMX path has been compiled but not yet tried
+  on a radio.**
+- Not on Android yet: rig control for other programs (rigctld), the QMX's
+  configuration menu, editing CW memories and transverters, a CW key adapter,
+  listening with the app in the background.
+
+To build, with the Android SDK installed (Android Studio's will do; Gradle
+fetches the NDK and CMake it needs) and JDK 17 or later:
+
+    cd android && ./gradlew assembleDebug
+    adb install -r app/build/outputs/apk/debug/app-debug.apk
+    adb shell am start -n io.github.rigface/.MainActivity --ez demo true
+
+or open `android/` in Android Studio. The `demo` extra goes straight to the
+simulated band. What is unproven and what is missing is in `android/TODO.md`.
+
 ## Downloads
 
 Every push and pull request is built and tested by GitHub Actions (on Linux

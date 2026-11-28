@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The QMX: vendor 0x0483, product 0xA34C, as in the iPad's driver
+     (ios/Driver/Info.plist). Not yet checked against a radio: see android/TODO.md. -->
+<resources>
+    <usb-device vendor-id="1155" product-id="41804" />
+</resources>
