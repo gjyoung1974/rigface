@@ -374,7 +374,9 @@ port; the stages are listed at the top of `tests/hw_qmx.cpp`.
 
 An iPadOS version of the front panel is in `ios/`: the same operating logic
 (`src/core.cpp`, shared with the desktop) under a touch panel written in
-SwiftUI. It is built from source with Xcode; there is no download yet.
+SwiftUI. It is built from source with Xcode. Releases carry an unsigned
+`.ipa` (see [Downloads](#downloads)), which an iPad will not install until it
+has been signed again; there is no TestFlight or App Store download yet.
 
 - **HPSDR radios** work over the network as on the desktop: **RADIO**, then an
   address or **Search the network**. iPadOS asks once for the local network.
@@ -401,14 +403,15 @@ simulator:
         CODE_SIGNING_ALLOWED=NO build
 
 Starting the app with `--demo` goes straight to the simulated band.
+`make ipa` builds the unsigned `.ipa` of the releases.
 
 ## Android
 
 An Android version of the front panel is in `android/`: the same operating
 logic (`src/core.cpp`, built with the NDK) under a touch panel written in
-Kotlin and Jetpack Compose, for phones and tablets on Android 9 or later. It
-is built from source; there is no download yet. **So far it has only been run
-in an emulator, with the demo band.**
+Kotlin and Jetpack Compose, for phones and tablets on Android 9 or later.
+Releases carry an `.apk` (see [Downloads](#downloads)). **So far it has only
+been run in an emulator, with the demo band.**
 
 - **HPSDR radios** work over the network as on the desktop: **RADIO**, then an
   address or **Search the network**. Android 17 asks once whether Rigface may
@@ -432,7 +435,8 @@ fetches the NDK and CMake it needs) and JDK 17 or later:
     adb shell am start -n io.github.rigface/.MainActivity --ez demo true
 
 or open `android/` in Android Studio. The `demo` extra goes straight to the
-simulated band. What is unproven and what is missing is in `android/TODO.md`.
+simulated band. `make apk` builds the `.apk` of the releases (how it is
+signed is at the top of `packaging/build-apk.sh`). What is unproven and what is missing is in `android/TODO.md`.
 
 ## Downloads
 
@@ -451,6 +455,18 @@ tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
   carries its own GTK and GStreamer and runs on Debian bookworm, Ubuntu 24.04
   or anything newer: `chmod +x rigface-*.AppImage && ./rigface-*.AppImage`.
   Symlink it as `rigface-sim` to run the simulator.
+- `rigface-<version>-android.apk` for phones and tablets on Android 9 or
+  later (arm64, and x86_64 for emulators): see [Android](#android). Open it
+  on the device and allow installing from that source, or
+  `adb install rigface-*-android.apk`. Until the project has a signing key of
+  its own (`ANDROID_*` secrets, see the `android` job in
+  `.github/workflows/ci.yml`) each release is signed with a different
+  throwaway key, so uninstall the old one before installing the new.
+- `rigface-<version>-ipad-unsigned.ipa`, the iPad app with its USB driver:
+  see [iPad](#ipad). **It is not signed, so an iPad will not install it as it
+  is**: it has to be signed again with an Apple developer account that has
+  the DriverKit entitlements, and building from source in Xcode is the easier
+  way to the same thing.
 
 `protocol.Radio` and `qmx.Radio` share one interface (described at the top of
 `protocol.Radio`), including what the radio can do — sample rates, modes,

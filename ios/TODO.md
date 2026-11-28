@@ -67,7 +67,11 @@ On the desktop, not on the iPad.
       device build with the driver, so the shared code cannot break the iPad
       build unnoticed. It runs nothing: a simulator launch of `--demo` could
       be added.
-- [ ] **A download** (TestFlight or the App Store), once the above allow it.
+- [x] **An .ipa on the release**: `rigface-<version>-ipad-unsigned.ipa`
+      (`packaging/build-ipa.sh`, `make ipa`). Unsigned, so of use only to
+      someone who can sign it again.
+- [ ] **A download that installs** (TestFlight or the App Store), once the
+      above allow it.
 - [ ] **iPhone.** The project is iPad only (`TARGETED_DEVICE_FAMILY = 2`);
       the panel has no layout for a phone.
 
