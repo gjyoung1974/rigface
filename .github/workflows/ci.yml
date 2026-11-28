@@ -1,8 +1,16 @@
-# Build, test (the GUI smoke test under Xvfb) and package for amd64 and arm64.
+# Build, test and package rigface.
 #
-# Built in Debian bookworm, the oldest release targeted, so the .deb installs
-# on Raspberry Pi OS (64-bit) and Debian bookworm or later and Ubuntu 24.04 or
-# later. Pushing a tag v1.2.3 also publishes the packages as a GitHub release.
+#   build      every distribution x amd64/arm64 (not Ubuntu 26.04: its
+#              GStreamer 1.28.2 crashes in gst_device_monitor_stop): build, unit tests, the GUI
+#              smoke test under Xvfb, and a .deb for that distribution
+#   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
+#   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
+#              started on Ubuntu 26.10 with no GTK or GStreamer installed
+#   release    on a v* tag: every .deb and AppImage, and SHA256SUMS, as
+#              assets of a GitHub release
+#
+# Packages are named rigface_<version>_<distro>_<arch>.deb; the version is
+# the tag (v1.2.3 -> 1.2.3) or git describe (see packaging/version.sh).
 name: CI
 
 on:
@@ -15,30 +23,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Build and runtime packages, the same names on every Debian and Ubuntu release used.
+  BUILD_DEPS: >-
+    ca-certificates git g++ make pkg-config dpkg-dev file
+    libgtk-4-dev libgstreamer1.0-dev
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-pulseaudio
+  TEST_DEPS: xvfb xauth dbus gdb
+
 jobs:
   build:
-    name: build (${{ matrix.arch }})
+    name: ${{ matrix.distro.tag }} ${{ matrix.arch.name }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: debian:bookworm
+        distro:
+          # bookworm is also what Raspberry Pi OS (64-bit) is built on
+          - { image: "debian:bookworm", tag: debian12 }
+          - { image: "debian:trixie", tag: debian13 }
+          - { image: "ubuntu:24.04", tag: ubuntu24.04 }
+          - { image: "ubuntu:26.10", tag: ubuntu26.10 }
+        arch:
+          - { name: amd64, runner: ubuntu-24.04 }
+          - { name: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.arch.runner }}
+    container: ${{ matrix.distro.image }}
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git g++ make pkg-config dpkg-dev \
-            libgtk-4-dev libgstreamer1.0-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa \
-            xvfb xauth dbus
+          apt-get install -y --no-install-recommends $BUILD_DEPS $TEST_DEPS
 
       - uses: actions/checkout@v4
         with:
@@ -57,33 +77,195 @@ jobs:
           GSK_RENDERER: cairo              # no GPU under Xvfb
         run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" make check
 
+      - name: Backtrace of the smoke test
+        if: failure()
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            gdb -q -batch -ex run -ex "thread apply all bt" build/smoke_gui
+
       - name: Package
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
           make deb
-          dpkg-deb -I build/*.deb
+          # rigface_<version>_<arch>.deb -> rigface_<version>_<distro>_<arch>.deb
+          cd build && for f in rigface_*.deb; do mv "$f" "${f%_*}_${{ matrix.distro.tag }}_${f##*_}"; done
+          dpkg-deb -I rigface_*.deb
+
+      - name: Install the package
+        run: |
+          apt-get install -y ./build/rigface_*.deb
+          test -x /usr/bin/rigface && test -x /usr/bin/rigface-sim
+          rigface --help >/dev/null
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rigface-deb-${{ matrix.arch }}
-          path: build/*.deb
+          name: rigface-deb-${{ matrix.distro.tag }}-${{ matrix.arch.name }}
+          path: build/rigface_*.deb
           if-no-files-found: error
 
+  riscv64:
+    name: debian13 riscv64 (emulated)
+    # GitHub has no riscv64 runners: this runs in a riscv64 container under
+    # QEMU user emulation, several times slower than the native jobs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+      - name: Build, test and package in a riscv64 container
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=; fi
+          docker run --rm --platform linux/riscv64 \
+            -e DEBIAN_FRONTEND=noninteractive -e VERSION="$VERSION" \
+            -e BUILD_DEPS="$BUILD_DEPS" \
+            -v "$PWD:/src" -w /src debian:trixie bash -euxc '
+              [ -n "$VERSION" ] || unset VERSION
+              apt-get update
+              apt-get install -y --no-install-recommends $BUILD_DEPS \
+                gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl
+              git config --global --add safe.directory /src
+              make -j"$(nproc)"
+              file build/rigface | grep -q "RISC-V"
+              make test
+              make deb
+              cd build && for f in rigface_*.deb; do mv "$f" "${f%_*}_debian13_${f##*_}"; done
+              dpkg-deb -I rigface_*.deb
+              cd ..
+              make appimage
+              # The AppImage cannot be run under qemu-user (its magic bytes sit in
+              # the ELF header where binfmt_misc requires zeros): check its libraries.
+              unsquashfs -o "$(stat -c %s packaging/tools/uruntime-*-riscv64)" -d squashfs-root rigface-*.AppImage >/dev/null
+              if ldd squashfs-root/usr/bin/rigface | grep "not found"; then exit 1; fi
+              ldd squashfs-root/usr/bin/rigface | grep -E "squashfs-root/usr/(bin/\.\./)?lib/libgtk-4"
+              rm -rf squashfs-root
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-deb-debian13-riscv64
+          path: build/rigface_*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-appimage-riscv64
+          path: rigface-*.AppImage
+          if-no-files-found: error
+
+  appimage:
+    name: AppImage ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # The oldest C library targeted: the AppImage runs on bookworm and later.
+    container: debian:bookworm
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends $BUILD_DEPS \
+            gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl \
+            librsvg2-common adwaita-icon-theme
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make -j"$(nproc)"
+      - name: Build the AppImage
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          make appimage
+          ls -l rigface-*.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-appimage-${{ matrix.arch }}
+          path: rigface-*.AppImage
+          if-no-files-found: error
+
+  appimage-test:
+    name: AppImage ${{ matrix.arch }} on ubuntu26.10
+    needs: appimage
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # A newer distribution than the AppImage was built on, with only what a
+    # desktop provides (X, GL, fonts, sound libraries): no GTK, no GStreamer.
+    container: ubuntu:26.10
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rigface-appimage-${{ matrix.arch }}
+      - name: Install a minimal desktop runtime
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends xvfb xauth dbus libgl1 libegl1 \
+            libwayland-client0 libfontconfig1 libharfbuzz0b libfribidi0 fonts-dejavu-core \
+            libasound2t64 libgpg-error0 file
+      - name: Unpack and check the libraries
+        run: |
+          chmod +x rigface-*.AppImage
+          file rigface-*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ./rigface-*.AppImage --appimage-extract >/dev/null
+          if ldd squashfs-root/usr/bin/rigface | grep "not found"; then exit 1; fi
+          # PipeWire's plugin needs the host's libpipewire, and is simply not
+          # loaded where there is none; the others must all load.
+          for p in squashfs-root/usr/lib/gstreamer-1.0/*.so; do
+            case "$p" in *libgstpipewire.so) continue ;; esac
+            if ldd "$p" | grep "not found"; then echo "in $p"; exit 1; fi
+          done
+          ./squashfs-root/AppRun --help
+      - name: Run the demo for 15 seconds
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          set +e
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            timeout 15 ./squashfs-root/AppRun --demo 2>&1 | tee run.log
+          status=${PIPESTATUS[0]}
+          set -e
+          # 124: still running when timeout stopped it, as it should be
+          [ "$status" = 124 ] || { echo "rigface exited with $status"; exit 1; }
+          if grep -iE "no element|could not build the audio pipeline" run.log; then exit 1; fi
+          test -s "${HOME}/.cache/rigface/appimage-$(uname -m)/gst-registry.bin"
+        shell: bash
+
   release:
+    name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, riscv64, appimage, appimage-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: debs
+          path: dist
           merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum rigface* > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" debs/*.deb --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/rigface* dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --clobber
