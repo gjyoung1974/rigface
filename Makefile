@@ -165,11 +165,18 @@ app: gui
 dmg: gui
 	packaging/build-macapp.sh --dmg
 
+# The iPad and Android apps (ios/, android/), built by Xcode and Gradle.
+ipa:
+	packaging/build-ipa.sh
+
+apk:
+	packaging/build-apk.sh
+
 $(BUILD):
 	mkdir -p $@
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check hwtest install uninstall deb appimage app dmg clean
+.PHONY: all sim gui test check hwtest install uninstall deb appimage app dmg ipa apk clean
 -include $(wildcard $(BUILD)/*.d)

@@ -70,13 +70,19 @@ On the desktop, not on Android.
 
 ## Build and distribution
 
-- [ ] **A release build**: signing, and R8 with keep rules for what the
-      native code calls (`Platform`, `Panel.changed`, `Panel.scopeChanged`).
-      Only the debug build has been made.
-- [x] **CI**: the `android` job builds the debug app, so the shared code
-      cannot break it unnoticed. It has not yet run on a hosted runner, and
-      runs nothing: an emulator launch of the demo could be added.
-- [ ] **A download** (an APK on the release, F-Droid or Play).
+- [x] **A release build** (`packaging/build-apk.sh`, `make apk`), with the
+      release's version, on the GitHub release as
+      `rigface-<version>-android.apk`. Built, not yet installed on anything.
+- [ ] **A signing key of the project's own**, in the `ANDROID_*` repository
+      secrets (see the `android` job in `.github/workflows/ci.yml`). Until
+      then each release is signed with a throwaway debug key and will not
+      install over the last one.
+- [ ] **R8**, with keep rules for what the native code calls (`Platform`,
+      `Panel.changed`, `Panel.scopeChanged`). The release is not shrunk.
+- [x] **CI**: the `android` job builds the release app, so the shared code
+      cannot break it unnoticed. It runs nothing: an emulator launch of the
+      demo could be added.
+- [ ] **F-Droid or Play.**
 - [ ] **Versions.** The project uses what was installed where it was written
       (AGP 9.5, compileSdk 37, NDK 28.2, a Compose BOM held back to suit
       them): see `gradle/libs.versions.toml`.

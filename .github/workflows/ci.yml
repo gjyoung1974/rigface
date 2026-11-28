@@ -7,15 +7,16 @@
 #              Rigface.app in a .dmg, started with Homebrew out of reach
 #              (no GUI smoke test: untried on a hosted runner)
 #   ipad       the iPad app (ios/): built for the simulator, and compiled for
-#              a real iPad together with its USB driver; unsigned, so nothing
-#              is published and it is not run
-#   android    the Android app (android/): a debug build with its native
-#              library for arm64 and x86_64; not published and not run
+#              a real iPad together with its USB driver into an .ipa; unsigned
+#              (it must be signed again before an iPad installs it), not run
+#   android    the Android app (android/): a release .apk with its native
+#              library for arm64 and x86_64, signed with the key in the
+#              ANDROID_* secrets or else a throwaway debug key; not run
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
-#   release    on a v* tag: every .deb, AppImage and .dmg, and SHA256SUMS, as
-#              assets of a GitHub release
+#   release    on a v* tag: every .deb, AppImage, .dmg, the .ipa and the .apk,
+#              and SHA256SUMS, as assets of a GitHub release
 #
 # Packages are named rigface_<version>_<distro>_<arch>.deb; the version is
 # the tag (v1.2.3 -> 1.2.3) or git describe (see packaging/version.sh).
@@ -153,11 +154,13 @@ jobs:
     name: iPad app
     # Shares src/ with the desktop, so a change there can break it. There is
     # no signing team here: the simulator build is unsigned, and the device
-    # build (the only one that includes the DriverKit driver) is compiled and
-    # linked but could not be installed.
+    # build (the only one that includes the DriverKit driver) is compiled,
+    # linked and packed as an .ipa that has to be signed before it installs.
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                   # tags, for the package version
       - name: Xcode
         run: xcodebuild -version && xcodebuild -showsdks
       - name: Build for the simulator
@@ -167,44 +170,75 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
             CODE_SIGNING_ALLOWED=NO build | tee build-sim.log | grep -E "error|warning: |BUILD " || true
           grep -q "BUILD SUCCEEDED" build-sim.log
-      - name: Build for an iPad, with the USB driver
+      - name: Build for an iPad, with the USB driver, as an .ipa
         run: |
-          set -o pipefail
-          xcodebuild -project ios/Rigface.xcodeproj -scheme Rigface -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build/ios \
-            CODE_SIGNING_ALLOWED=NO build | tee build-ipad.log | grep -E "error|warning: |BUILD " || true
-          grep -q "BUILD SUCCEEDED" build-ipad.log
-          app=build/ios/Build/Products/Release-iphoneos/Rigface.app
-          plutil -lint "$app/Info.plist" "$app/SystemExtensions/RigfaceSerial.dext/Info.plist"
-          file "$app/SystemExtensions/RigfaceSerial.dext/RigfaceSerial"
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          packaging/build-ipa.sh
+          unzip -l build/rigface-*-ipad-unsigned.ipa | grep -E "Payload/Rigface.app/(Rigface|SystemExtensions/RigfaceSerial.dext/RigfaceSerial)$"
       - name: Build logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ipad-build-logs
-          path: build-*.log
+          path: |
+            build-*.log
+            build/ipa-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-ipad
+          path: build/rigface-*-ipad-unsigned.ipa
+          if-no-files-found: error
 
   android:
     name: Android app
-    # Shares src/ with the desktop, so a change there can break it. A debug
+    # Shares src/ with the desktop, so a change there can break it. A release
     # build for arm64 and x86_64: Gradle fetches the platform, NDK and CMake
-    # it names. Nothing is signed for release, published or run.
+    # it names. Nothing is run.
+    #
+    # Android only installs an update over an app signed with the same key,
+    # so releases want one key for good, in these repository secrets:
+    #   ANDROID_KEYSTORE_BASE64     the keystore file, base64
+    #   ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+    # Without them (and on pull requests from forks, which get no secrets) the
+    # .apk is signed with a debug key made for this run: it installs, but the
+    # next one will not install over it.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                   # tags, for the package version
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
       - name: Build
-        working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
-      - name: The app and its native library
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          elif [ "${GITHUB_REF_TYPE}" = tag ]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this release's .apk is signed with a throwaway debug key, and will not install over another release."
+          fi
+          packaging/build-apk.sh
+          rm -f "$RUNNER_TEMP/release.keystore"
+      - name: The app, its signature and its native library
+        run: |
+          apk=$(ls build/rigface-*-android.apk)
           ls -l "$apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk"
           unzip -l "$apk" | grep -E "lib/(arm64-v8a|x86_64)/librigface.so"
           test "$(unzip -l "$apk" | grep -c librigface.so)" = 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-android
+          path: build/rigface-*-android.apk
+          if-no-files-found: error
 
   riscv64:
     name: debian13 riscv64 (emulated)
@@ -351,7 +385,6 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    # ipad and android publish nothing, but a release must not go out with them broken
     needs: [build, macos, ipad, android, riscv64, appimage, appimage-test]
     runs-on: ubuntu-24.04
     permissions:
