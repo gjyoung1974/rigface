@@ -204,13 +204,15 @@ object Panel {
         val o = JSONObject(snapshot())
         if (o.length() == 0) return        // the panel is closed
         val bands = o.optJSONArray("bands")
+        // the lists as they were, where they are unchanged: what shows them is then left alone
+        fun <T> kept(now: List<T>, before: List<T>) = if (now == before) before else now
         state = PanelState(
             mode = o.optString("mode"),
-            modes = strings(o.optJSONArray("modes")),
-            bands = List(bands?.length() ?: 0) {
+            modes = kept(strings(o.optJSONArray("modes")), state.modes),
+            bands = kept(List(bands?.length() ?: 0) {
                 val b = bands!!.getJSONObject(it)
                 Band(b.optString("name"), b.optBoolean("usable"), b.optBoolean("xvtr"))
-            },
+            }, state.bands),
             band = o.optString("band"),
             readout = o.optLong("readout"),
             entry = if (o.has("entry")) o.optString("entry") else null,
@@ -249,7 +251,7 @@ object Panel {
             cwMemories = o.optBoolean("cwMemories"),
             cwMemoryOn = o.optInt("cwMemoryOn", -1),
             wpm = o.optInt("wpm", 20),
-            cwLabels = strings(o.optJSONArray("cwLabels")),
+            cwLabels = kept(strings(o.optJSONArray("cwLabels")), state.cwLabels),
         )
     }
 

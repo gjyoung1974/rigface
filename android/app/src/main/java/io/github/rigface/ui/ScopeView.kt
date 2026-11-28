@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -25,9 +26,11 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
+import kotlin.math.sqrt
 
 private const val BINS = 1024              // scope_model.h
 private const val WF_ROWS = 240
+private const val POINTS = BINS + 2         // the trace, and the two bottom corners it starts and ends at
 
 // what Panel.scopeInfo() gives, in panel_jni.cpp's order
 private const val LIVE = 0
@@ -101,6 +104,29 @@ class ScopeView(context: Context) : View(context) {
     private val regular = Typeface.MONOSPACE
     private val bold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     private val trace = Path()
+    // The trace as the graphics processor takes it, in two draws: the area
+    // under it a strip of triangles, the line a ribbon of them (drawRibbon).
+    // As a Path it is filled on the CPU, a thousand points of it on every
+    // frame; as separate segments each is a draw of its own.
+    private val strip = FloatArray(POINTS * 4)
+    private val lineX = FloatArray(POINTS)
+    private val lineY = FloatArray(POINTS)
+    private val ribbon = FloatArray(POINTS * 8)
+    private val ribbonIndex = ShortArray((POINTS - 1) * 18).also {
+        var k = 0
+        for (j in 0 until POINTS - 1) {    // three quads between each pair of points
+            for (q in 0..2) {
+                val a = j * 4 + q
+                val b = a + 4
+                it[k++] = a.toShort(); it[k++] = (a + 1).toShort(); it[k++] = b.toShort()
+                it[k++] = (a + 1).toShort(); it[k++] = (b + 1).toShort(); it[k++] = b.toShort()
+            }
+        }
+    }
+    private val traceColors = ribbonColors(rgba(0.85, 0.93, 1.0))
+    private val peakColors = ribbonColors(rgba(1.0, 0.78, 0.3, 0.55))
+    private val dashes = DashPathEffect(floatArrayOf(4 * dp, 3 * dp), 0f)
+    private val cwDashes = DashPathEffect(floatArrayOf(3 * dp, 3 * dp), 0f)
     private val box = RectF()
     private var gradient: LinearGradient? = null
     private var gradientH = 0f
@@ -230,6 +256,66 @@ class ScopeView(context: Context) : View(context) {
         text.typeface = bold
         text.textSize = size * dp
         return text.measureText(s)
+    }
+
+    /** A ribbon's colours: four across at each point, the outer two clear, so its edges are soft. */
+    private fun ribbonColors(color: Int) = IntArray(POINTS * 4) { if (it % 4 == 0 || it % 4 == 3) color and 0xffffff else color }
+
+    /**
+     * The line through the first n of (lineX, lineY), as wide as `stroke`,
+     * in one draw: at each point four corners across the line, mitred with
+     * its neighbours (a spike's tip is cut short), the outer ones clear.
+     */
+    private fun drawRibbon(c: Canvas, n: Int, colors: IntArray) {
+        val inner = max(0f, stroke.strokeWidth / 2 - 0.5f)
+        val outer = inner + 1f
+        for (j in 0 until n) {
+            // the unit normals of the segment before and the one after
+            var ax = 0f
+            var ay = 1f
+            if (j > 0) {
+                val dx = lineX[j] - lineX[j - 1]
+                val dy = lineY[j] - lineY[j - 1]
+                val l = max(1e-6f, sqrt(dx * dx + dy * dy))
+                ax = -dy / l
+                ay = dx / l
+            }
+            var bx = ax
+            var by = ay
+            if (j < n - 1) {
+                val dx = lineX[j + 1] - lineX[j]
+                val dy = lineY[j + 1] - lineY[j]
+                val l = max(1e-6f, sqrt(dx * dx + dy * dy))
+                bx = -dy / l
+                by = dx / l
+                if (j == 0) {
+                    ax = bx
+                    ay = by
+                }
+            }
+            var mx = ax + bx
+            var my = ay + by
+            val ml = sqrt(mx * mx + my * my)
+            if (ml < 1e-6f) {
+                mx = ax
+                my = ay
+            } else {
+                mx /= ml
+                my /= ml
+            }
+            val reach = min(3f, 1f / max(1e-3f, mx * ax + my * ay))
+            mx *= reach
+            my *= reach
+            val x = lineX[j]
+            val y = lineY[j]
+            val k = j * 8
+            ribbon[k] = x - mx * outer; ribbon[k + 1] = y - my * outer
+            ribbon[k + 2] = x - mx * inner; ribbon[k + 3] = y - my * inner
+            ribbon[k + 4] = x + mx * inner; ribbon[k + 5] = y + my * inner
+            ribbon[k + 6] = x + mx * outer; ribbon[k + 7] = y + my * outer
+        }
+        fill.color = Color.WHITE
+        c.drawVertices(Canvas.VertexMode.TRIANGLES, n * 8, ribbon, 0, null, 0, colors, 0, ribbonIndex, 0, (n - 1) * 18, fill)
     }
 
     /** Onto a pixel's centre. */
@@ -367,37 +453,67 @@ class ScopeView(context: Context) : View(context) {
         }
 
         // spectrum trace
+        val binW = w / BINS
+        val yScale = (specH / (top - bottom)).toFloat()
+        val yTop = top.toFloat()
         if (live && info[HAS_DB] != 0.0) {
-            trace.rewind()
-            trace.moveTo(0f, specH)
-            for (i in 0 until BINS) {
-                trace.lineTo((i + 0.5f) * (w / BINS), fy(db[i]))
-            }
-            trace.lineTo(w, specH)
-            trace.close()
             if (gradient == null || gradientH != specH) {
                 gradientH = specH
                 gradient = LinearGradient(0f, 0f, 0f, specH, rgba(0.45, 0.75, 1.0, 0.85), rgba(0.05, 0.25, 0.7, 0.35),
                                           Shader.TileMode.CLAMP)
             }
-            fill.shader = gradient
-            fill.isAntiAlias = true
-            c.drawPath(trace, fill)
-            fill.shader = null
-            fill.isAntiAlias = false
             stroke.color = rgba(0.85, 0.93, 1.0)
-            c.drawPath(trace, stroke)
+            if (Build.VERSION.SDK_INT >= 29) {
+                // from the bottom left corner, along the trace, to the bottom right
+                var k = 0
+                for (j in 0 until POINTS) {
+                    val i = j - 1
+                    val x = if (i < 0) 0f else if (i < BINS) (i + 0.5f) * binW else w
+                    val y = if (i < 0 || i >= BINS) specH else ((yTop - db[i]) * yScale).coerceIn(0f, specH)
+                    strip[k++] = x; strip[k++] = y; strip[k++] = x; strip[k++] = specH
+                    lineX[j] = x
+                    lineY[j] = y
+                }
+                fill.shader = gradient
+                // the shader is laid out by the same coordinates as the corners
+                c.drawVertices(Canvas.VertexMode.TRIANGLE_STRIP, k, strip, 0, strip, 0, null, 0, null, 0, 0, fill)
+                fill.shader = null
+                drawRibbon(c, POINTS, traceColors)
+                c.drawLine(0f, specH, w, specH, stroke)
+            } else {                       // Android 9 draws no triangles on a view's canvas
+                trace.rewind()
+                trace.moveTo(0f, specH)
+                for (i in 0 until BINS) {
+                    trace.lineTo((i + 0.5f) * binW, fy(db[i]))
+                }
+                trace.lineTo(w, specH)
+                trace.close()
+                fill.shader = gradient
+                fill.isAntiAlias = true
+                c.drawPath(trace, fill)
+                fill.shader = null
+                fill.isAntiAlias = false
+                c.drawPath(trace, stroke)
+            }
         }
 
         // peak hold: a thin line above the trace
         if (live && info[HAS_PEAK] != 0.0) {
-            trace.rewind()
-            for (i in 0 until BINS) {
-                val x = (i + 0.5f) * (w / BINS)
-                if (i == 0) trace.moveTo(x, fy(peak[i])) else trace.lineTo(x, fy(peak[i]))
+            if (Build.VERSION.SDK_INT >= 29) {
+                for (i in 0 until BINS) {
+                    lineX[i] = (i + 0.5f) * binW
+                    lineY[i] = ((yTop - peak[i]) * yScale).coerceIn(0f, specH)
+                }
+                drawRibbon(c, BINS, peakColors)
+            } else {
+                trace.rewind()
+                for (i in 0 until BINS) {
+                    val x = (i + 0.5f) * binW
+                    if (i == 0) trace.moveTo(x, fy(peak[i])) else trace.lineTo(x, fy(peak[i]))
+                }
+                stroke.color = rgba(1.0, 0.78, 0.3, 0.55)
+                c.drawPath(trace, stroke)
             }
-            stroke.color = rgba(1.0, 0.78, 0.3, 0.55)
-            c.drawPath(trace, stroke)
         }
 
         // waterfall: the model's pixels, newest row first, stretched to fit
@@ -419,7 +535,7 @@ class ScopeView(context: Context) : View(context) {
             val oRight = max(o0 + 2 * dp, o1)
             fill.color = rgba(r, gr, b, if (split) 0.12 else 0.06)
             c.drawRect(o0, 0f, oRight, specH, fill)
-            hair.pathEffect = DashPathEffect(floatArrayOf(4 * dp, 3 * dp), 0f)
+            hair.pathEffect = dashes
             hair.color = rgba(r, gr, b, 0.75)
             c.drawRect(px(o0), 0.5f, px(oRight), specH - 0.5f, hair)
             val ox = px(fx(other))
@@ -439,7 +555,7 @@ class ScopeView(context: Context) : View(context) {
 
         // CW: the zero-beat marker, dashed, with the pitch a signal there makes
         if (info[CW] != 0.0) {
-            hair.pathEffect = DashPathEffect(floatArrayOf(3 * dp, 3 * dp), 0f)
+            hair.pathEffect = cwDashes
             hair.color = rgba(1.0, 0.82, 0.35, 0.9)
             c.drawLine(cx, handleH, cx, specH, hair)
             c.drawLine(cx, wfY, cx, h, hair)
