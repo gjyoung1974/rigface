@@ -3,9 +3,16 @@
 A Linux Desktop GTK4 GUI for SDR transceivers: big frequency readout,  
 S-meter, spectrum scope with waterfall, band/mode/filter keys.
 
-![Rigface receiving an SSB signal on 40 m](docs/screenshot.png)
+![Rigface receiving an SSB signal on 40m](docs/screenshot.png)
+Rigface receiving an SSB signal on 40m	
+
 
 *`rigface --demo`: the simulated HF band, tuned to an SSB station on 40 m.*
+
+![Rigface receiving an CW signal on 20 m](docs/screenshot2.png)
+Rigface receiving an CW signal on 20 m	
+
+
 
 Thus far two radios are supported:
 
