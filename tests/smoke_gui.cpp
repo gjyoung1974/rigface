@@ -1,6 +1,7 @@
 // Drive the real C++ window against the simulator and check it responds.
 //
 //   make check        (needs a display; plays no sound)
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -36,6 +37,20 @@ void key(Panel &p, const char *name)
 
 int64_t vfo_freq(Panel &p) { return p.vfo()["freq"].integer(); }
 
+/// The scope bin holding the strongest signal.
+size_t peak_bin(Panel &p)
+{
+    const std::vector<double> &db = *p.scope->db;
+    size_t at = 0;
+    for (size_t i = 0; i < db.size(); ++i)
+        if (db[i] > db[at])
+            at = i;
+    std::printf("     strongest signal %.1f dBFS at bin %zu\n", db[at], at);
+    return at;
+}
+
+std::string label(GtkWidget *w) { return gtk_label_get_label(GTK_LABEL(w)); }
+
 int free_tcp_port()
 {
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -62,6 +77,7 @@ struct RigClient {
 
     void run(const std::string &send)
     {
+        reply.clear();
         thread = std::thread([this, send] {
             int s = socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in a{};
@@ -146,6 +162,45 @@ const std::vector<Step> STEPS = {
      }},
     {500, [](Panel &p) {
          check("back to receive", !p.radio->mox && !p.tx_on && !p.muted);
+         // split: listen on 14.200, transmit 20 kHz up on the other VFO
+         p.set_other_freq(14'220'000);
+         p.toggle_split();
+         check("split: radio receives on this VFO and transmits on the other",
+               p.radio->rx_freq == 14'200'000 && p.radio->tx_freq == 14'220'000);
+         check("split shown", p.scope->split && p.scope->other_mark == 20'000
+                                  && gtk_widget_get_visible(p.b_split)
+                                  && label(p.sub_label).rfind("TX A", 0) == 0);
+         p.set_tx(true, true);
+     }},
+    {800, [](Panel &p) {
+         // 20 kHz in 384 kHz over 1024 bins: 53 bins right of the centre
+         const size_t at = peak_bin(p);
+         check("split TUNE carrier on the transmit frequency", at >= 563 && at <= 567);
+         check("readout shows the transmit frequency", p.freq->freq == 14'220'000);
+         key(p, "Escape");
+     }},
+    {500, [](Panel &p) {
+         check("readout back on receive", !p.tx_on && p.freq->freq == 14'200'000);
+         p.toggle_split();
+         check("split off", !p.split() && p.radio->tx_freq == 14'200'000 && !p.scope->split);
+         p.cycle_nb();
+         p.cycle_nr();
+         p.cycle_nr();
+         check("NB and NR keys", p.rx.nb == 1 && p.rx.nr == 2 && gtk_widget_get_visible(p.b_nr)
+                                     && label(p.k_nr.value) == "2");
+         p.set_mode(Mode::DIGI);
+         check("DIGI mode: widest data filter", p.rx.mode() == Mode::DIGI && p.scope->pass_lo == 50
+                                                    && p.scope->pass_hi == 3000);
+     }},
+    {800, [](Panel &p) {
+         check("audio still flowing with NB and NR", p.rx.level_dbfs > -130 && p.radio->streaming);
+         p.cycle_nb();
+         p.cycle_nb();
+         p.cycle_nb();
+         p.cycle_nr();
+         p.cycle_nr();
+         check("NB and NR off again", p.rx.nb == 0 && p.rx.nr == 0 && !gtk_widget_get_visible(p.b_nb));
+         p.set_mode(Mode::USB);
          p.start_demo("qmx");
      }},
     {4000, [](Panel &p) {
@@ -153,6 +208,47 @@ const std::vector<Step> STEPS = {
                                               && std::string(p.radio->caps.kind) == "qmx");
          check("QMX scope is 48 kHz with the IF offset", p.scope->rate == 48000 && p.scope->mark != 0);
          p.set_freq(7'030'000);
+     }},
+    {700, [](Panel &p) {
+         p.set_mode(Mode::DIGI);
+         p.set_other_freq(7'040'000);
+         p.toggle_split();
+     }},
+    {1200, [](Panel &p) {
+         // the panel would follow the radio back to USB had it refused MD6
+         check("QMX in DIGI mode", p.vfo_mode() == Mode::DIGI && p.radio->mode() == Mode::DIGI);
+         check("QMX split", p.radio->rx_freq == 7'030'000 && p.radio->tx_freq == 7'040'000
+                                && p.scope->other_mark == 10'000 + p.scope->mark);
+         p.set_tx(true, true);
+     }},
+    {900, [](Panel &p) {
+         // VFO B 22.7 kHz above the CW LO: bin 512 + 22700 / 48000 * 1024; on VFO A it would be 783
+         const size_t at = peak_bin(p);
+         check("QMX split TUNE goes out on VFO B (FT1)", at >= 990 && at <= 1002);
+         key(p, "Escape");
+     }},
+    {600, [](Panel &p) {
+         check("QMX back to receive", !p.tx_on && !p.radio->mox);
+         p.toggle_split();
+         p.set_mode(Mode::USB);
+         kill(p.sim, SIGUSR1);             // key the QMX with its own PTT
+     }},
+    {900, [](Panel &p) {
+         check("keyed at the radio: panel shows TX", p.ext_tx && label(p.b_trx) == "TX (RADIO)"
+                                                         && p.meter->tx && !p.tx_on);
+         check("keyed at the radio: receive audio muted", p.muted);
+         check("keyed at the radio: power and SWR shown",
+               p.meter->po_text && p.meter->po_text->find("4.5 W") != std::string::npos
+                   && p.meter->po_text->find("SWR 1.21") != std::string::npos);
+         rig_client.run("t\nq\n");      // what WSJT-X polls
+     }},
+    {600, [](Panel &p) {
+         rig_client.thread.join();
+         check("keyed at the radio: rigctld PTT reads 1", rig_client.reply == "1\nRPRT 0\n");
+         kill(p.sim, SIGUSR1);
+     }},
+    {1200, [](Panel &p) {
+         check("released at the radio: back to RX", !p.ext_tx && !p.muted && label(p.b_trx) == "RX");
      }},
     {700, [](Panel &p) {
          check("QMX follows VFO", p.radio->rx_freq == 7'030'000);

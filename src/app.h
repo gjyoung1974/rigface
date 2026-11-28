@@ -76,6 +76,12 @@ public:
     void cycle_span();
     void swap_vfo();
     void copy_vfo();
+    /// Split: receive on the current VFO, transmit on the other one.
+    void toggle_split();
+    /// Tune the other VFO (the transmit frequency in split).
+    void set_other_freq(double hz);
+    void cycle_nb();
+    void cycle_nr();
     void set_tx(bool on, bool tune = false);
     void on_digit_tune(std::optional<int64_t> delta, int steps);
     void on_scope_tune(double f, bool snap);
@@ -111,6 +117,10 @@ public:
 
     // ---- state
     Json &vfo() { return cfg["vfo"][size_t(cfg["cur"].integer())]; }
+    Json &other_vfo() { return cfg["vfo"][size_t(1 - cfg["cur"].integer())]; }
+    bool split() const { return cfg.get("split").boolean(); }
+    /// Where the transmitter goes: the other VFO in split, else this one.
+    int64_t tx_freq();
     /// What the radio can do; an HPSDR radio's limits while there is none.
     Caps caps() const;
     int rate() const;
@@ -125,6 +135,7 @@ public:
     pid_t sim = 0;                         // the simulator's process, while it runs
     std::string status = "Searching…";
     std::atomic<bool> tx_on{false};        // also read by the microphone thread
+    bool ext_tx = false;                   // transmitting, keyed at the radio itself
     double tx_since = 0.0;
     std::optional<std::string> entry;      // frequency being typed
     std::atomic<bool> muted{false};
@@ -136,7 +147,8 @@ public:
     GtkWidget *win = nullptr;
     GtkWidget *status_label = nullptr, *addr_entry = nullptr;
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
-              *b_gain = nullptr, *b_ovf = nullptr;
+              *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
+              *b_nr = nullptr;
     GtkWidget *clock = nullptr, *vfo_label = nullptr, *sub_label = nullptr;
     std::unique_ptr<FreqDisplay> freq;
     std::unique_ptr<Meter> meter;
@@ -144,7 +156,7 @@ public:
     std::vector<std::pair<std::string, Key>> band_keys;        // in BANDS order
     std::vector<std::pair<Mode, Key>> mode_keys;
     std::map<std::string, GtkWidget *> sliders;
-    Key k_fil, k_agc, k_step, k_span, k_ab, k_aeqb, k_tune, k_tx;
+    Key k_fil, k_agc, k_nb, k_nr, k_step, k_span, k_ab, k_aeqb, k_split, k_tune, k_tx;
 
     Key &band_key(const std::string &name);
     Key &mode_key(Mode m);
@@ -160,6 +172,7 @@ private:
     std::pair<double, double> passband();
     void apply_radio();
     void apply_all();
+    void show_tx();                        // TX/RX indicators, from tx_on and ext_tx
     void on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> freq,
                   std::optional<Mode> mode);
     void on_iq(int rate, std::vector<cfloat> &&iq);            // radio's thread

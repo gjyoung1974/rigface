@@ -35,6 +35,11 @@ struct Rig {
     virtual bool set_ptt(bool on) = 0;
     virtual int vfo() = 0;                             // 0 = A, 1 = B
     virtual void set_vfo(int v) = 0;
+    /// Split: receive on the current VFO, transmit on the other one.
+    virtual bool split() = 0;
+    virtual void set_split(bool on) = 0;
+    virtual int64_t tx_freq() = 0;                     // the other VFO's frequency
+    virtual void set_tx_freq(int64_t hz) = 0;
     virtual double strength() = 0;                     // dB relative to S9
     virtual rigface::Caps caps() = 0;
 };
@@ -58,7 +63,8 @@ private:
     bool quit_ = false;
 };
 
-/// Hamlib's name for a mode, and the reverse (accepting PKTUSB, CWR and the like).
+/// Hamlib's name for a mode, and the reverse (accepting PKTLSB, CWR and the like;
+/// PKTUSB is DIGI).
 const char *hamlib_mode(Mode m);
 bool mode_from_hamlib(const std::string &name, Mode &out);
 

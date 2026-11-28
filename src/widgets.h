@@ -86,6 +86,14 @@ public:
     int64_t center = 7100000;              // frequency in the middle of the display
     int mark = 0;                          // tuned frequency, Hz from the centre
     double pass_lo = 100, pass_hi = 3000;  // receiver passband
+    /// The other VFO, drawn dashed: Hz from the centre and its passband; with
+    /// `split` it is where the transmitter goes. Empty: not shown.
+    std::optional<int> other_mark;
+    double other_lo = 100, other_hi = 3000;
+    std::string other_label = "B";
+    bool split = false;
+    /// Right click: put the other VFO (the transmit frequency in split) there.
+    std::function<void(double frequency_hz)> on_tune_other;
     bool live = false;
     std::string message = "NOT CONNECTED";
     std::optional<std::vector<double>> db; // the trace, BINS values in dBFS

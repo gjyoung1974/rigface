@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -354,6 +355,8 @@ int serve(int port, const std::string &host, bool verbose, int parent)
     sockaddr_in client = {};
     uint32_t seq = 0;
     bool mox = false;
+    int64_t tx_freq = 7100000;
+    double tx_phase = 0.0;
     std::vector<cfloat> tx;                // looped-back transmit samples, 48 kHz
     double next_t = 0.0;
     double last_ep2 = 0.0;
@@ -408,7 +411,8 @@ int serve(int port, const std::string &host, bool verbose, int parent)
                         if (reg == 0) {
                             band.rate = RATES[d[off + 4] & 3];
                         } else if (reg == 1) {
-                            // TX frequency: loopback is co-channel
+                            tx_freq = (int64_t(d[off + 4]) << 24) | (d[off + 5] << 16)
+                                      | (d[off + 6] << 8) | d[off + 7];
                         } else if (reg == 2) {
                             band.rx_freq = (int64_t(d[off + 4]) << 24) | (d[off + 5] << 16)
                                            | (d[off + 6] << 8) | d[off + 7];
@@ -447,8 +451,13 @@ int serve(int port, const std::string &host, bool verbose, int parent)
             band.n0 += int64_t(n);
             const size_t need = n / m;
             if (tx.size() >= need) {
-                for (size_t i = 0; i < n; ++i)
-                    x[i] += tx[i / m] * 0.1f;
+                // the transmitter's signal lands at its own frequency (split)
+                const double w = 2 * M_PI * double(tx_freq - band.rx_freq) / band.rate;
+                for (size_t i = 0; i < n; ++i) {
+                    tx_phase = std::fmod(tx_phase + w, 2 * M_PI);
+                    x[i] += tx[i / m] * 0.1f
+                            * cfloat(float(std::cos(tx_phase)), float(std::sin(tx_phase)));
+                }
                 size_t drop = need;
                 if (tx.size() - drop > 4800)        // keep loopback delay bounded
                     drop = tx.size() - 4800;
@@ -541,7 +550,11 @@ int serve_qmx(int iq_port, int parent)
     Band band;
     band.rate = 48000;
     std::map<std::string, int64_t> st = {{"FA", 7100000}, {"FB", 7100000}, {"MD", 2}, {"TQ", 0},
-                                         {"KD", 0}, {"Q9", 0}, {"SS", 2}, {"FR", 0}};
+                                         {"KD", 0}, {"Q9", 0}, {"SS", 2}, {"FR", 0}, {"FT", 0}};
+    // SIGUSR1 keys and unkeys the radio as its own PTT or paddle would
+    static volatile sig_atomic_t hw_key = 0;
+    std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
+    sig_atomic_t hw_seen = 0;
     std::string buf;
     const size_t n = 480;                  // 10 ms per datagram
     double next_t = now_s();
@@ -557,6 +570,8 @@ int serve_qmx(int iq_port, int parent)
         const bool sending = st["KD"] || st["TQ"];
         if ((code == "TX" || code == "RX") && arg.empty()) {
             st["TQ"] = code == "TX";
+        } else if (code == "TQ" && !arg.empty()) {
+            return "?";                    // read only
         } else if (st.count(code)) {
             if (arg.empty()) {
                 char out[32];
@@ -609,12 +624,18 @@ int serve_qmx(int iq_port, int parent)
         const double now = now_s();
         if (now < next_t)
             continue;
+        if (hw_key != hw_seen) {           // keyed at the radio: a carrier, as in CW
+            hw_seen = hw_key;
+            st["TQ"] = hw_seen;
+            st["KD"] = hw_seen;
+        }
         band.rx_freq = lo();
         std::vector<cfloat> x;
         if (st["KD"] || st["TQ"]) {        // receiver sees only our own carrier
             x = band.noise(n, false);
             if (st["KD"]) {
-                Carrier carrier(double(st["FA"] - band.rx_freq), band.n0, band.rate);
+                const int64_t tx = st["FT"] ? st["FB"] : st["FA"];
+                Carrier carrier(double(tx - band.rx_freq), band.n0, band.rate);
                 for (cfloat &v : x)
                     v += carrier.next() * 0.1f;
             }
