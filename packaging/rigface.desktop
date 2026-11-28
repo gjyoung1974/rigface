@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Rigface
+GenericName=SDR Transceiver Front Panel
+Comment=Front panel for HPSDR radios (Radioberry, Hermes-Lite) and the QRP Labs QMX
+Exec=rigface
+Terminal=false
+Categories=Network;HamRadio;
+Keywords=SDR;HPSDR;Radioberry;Hermes;QMX;transceiver;ham;
+StartupNotify=true

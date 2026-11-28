@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "dsp.h"
 #include "json.h"
+#include "keyer.h"
 #include "radio.h"
 #include "rigctl.h"
 #include "widgets.h"
@@ -35,7 +36,10 @@ struct Args {
     std::optional<int> rigctld_port;       // --rigctld-port N; 0: off
 };
 
-/// What the QMX settings window edits; stored in the settings file as qmx_* keys.
+constexpr double S9_DBM = -73.0;           // S9 on HF: 50 uV into 50 ohms
+
+/// What the QMX settings window edits; stored in the settings file as qmx_*
+/// keys, and the CW key as keyer_* (it keys only a QMX for now).
 struct QmxSettings {
     std::string port;                      // serial port; empty: find the radio on USB
     bool usb_tx_audio = true;              // transmit this computer's microphone
@@ -43,6 +47,10 @@ struct QmxSettings {
     double smeter_cal = -20.0;             // dBm at ADC full scale
     double mic_gain = 4.0;
     std::string audio_in, audio_out;       // GStreamer elements; empty: the QMX sound card
+    std::string keyer_port;                // serial adapter with a CW key; empty: none
+    keyer::Mode keyer_mode = keyer::Mode::IAMBIC_B;
+    double keyer_wpm = 20.0;
+    bool keyer_swap = false;               // dah on CTS, dit on DSR
 };
 
 /// A front panel key; `value` is the lower line of the two-line FUNC keys.
@@ -112,6 +120,18 @@ public:
     /// connect_now, connect to the QMX whatever radio is in use.
     void apply_qmx_settings(const QmxSettings &s, bool connect_now = false);
     void show_qmx_settings();
+    /// Make the S-meter read `ref_dbm` for the signal in the passband now and
+    /// store that (qmx_smeter_cal); the new calibration, or nothing if no QMX
+    /// is receiving.
+    std::optional<double> calibrate_smeter(double ref_dbm = S9_DBM);
+
+    // ---- CW key on a serial adapter (keyer_port)
+    /// (Re)open it as the settings say; text for the status line if it failed.
+    std::string start_paddle();
+    std::unique_ptr<keyer::Paddle> paddle;
+    std::string paddle_error;              // shown on the status line while set
+    /// Key down / up, from the paddle's thread: keys the radio in CW mode.
+    void on_paddle(bool down);
     GtkWidget *settings_win = nullptr;     // a settings window while it is open
 
     // ---- speaker and microphone (audio_sink / audio_source)
@@ -195,6 +215,7 @@ private:
     void open_audio();
 
     long ticks_ = 0;
+    std::deque<double> levels_;            // the last second of passband levels, dBFS
     double conn_t_ = 0.0;
     guint tick_id_ = 0;
     bool closed_ = false;

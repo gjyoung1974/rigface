@@ -572,6 +572,8 @@ int serve_qmx(int iq_port, int parent)
             st["TQ"] = code == "TX";
         } else if (code == "TQ" && !arg.empty()) {
             return "?";                    // read only
+        } else if (code == "TQ") {         // transmitting, also when keyed with KD1;
+            return st["TQ"] || st["KD"] ? "TQ1" : "TQ0";
         } else if (st.count(code)) {
             if (arg.empty()) {
                 char out[32];

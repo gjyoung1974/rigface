@@ -134,7 +134,8 @@ const char *const DEFAULTS = R"({
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
- "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1
+ "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
+ "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false
 })";
 
 std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
@@ -499,6 +500,8 @@ Panel::Panel(GtkApplication *app_, const Args &args_) : app(app_), args(args_), 
     rigctld = std::make_unique<rigctl::Server>(*rig_link_);
     if (const std::string err = start_rigctld(); !err.empty())
         std::fprintf(stderr, "%s\n", err.c_str());
+    if (paddle_error = start_paddle(); !paddle_error.empty())
+        std::fprintf(stderr, "%s\n", paddle_error.c_str());
 
     const std::string saved = cfg["radio"].str();
     if (!args.demo.empty())
@@ -866,7 +869,10 @@ void Panel::apply_radio()
 {
     if (!radio)
         return;
-    radio->rx_freq = vfo()["freq"].integer();
+    const int64_t f = vfo()["freq"].integer();
+    if (radio->rx_freq != f)
+        levels_.clear();                   // another signal: S-meter calibration starts over
+    radio->rx_freq = f;
     radio->tx_freq = tx_freq();
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
@@ -884,6 +890,7 @@ void Panel::apply_all()
     if (dsp_key_ != dsp_key) {
         dsp_key_ = dsp_key;
         rx.set_mode(mode, lo, hi);
+        levels_.clear();
     }
     const std::string agc = cfg["agc"].str("MID");
     rx.agc = dsp::agc_from(agc).value_or(dsp::Agc::MID);
@@ -1441,6 +1448,10 @@ QmxSettings Panel::qmx_settings()
     s.mic_gain = cfg["mic_gain"].num(4.0);
     s.audio_in = cfg["qmx_audio_in"].str();
     s.audio_out = cfg["qmx_audio_out"].str();
+    s.keyer_port = cfg["keyer_port"].str();
+    s.keyer_mode = keyer::mode_from(cfg["keyer_mode"].str()).value_or(keyer::Mode::IAMBIC_B);
+    s.keyer_wpm = cfg["keyer_wpm"].num(20.0);
+    s.keyer_swap = cfg["keyer_swap"].boolean();
     return s;
 }
 
@@ -1456,7 +1467,17 @@ void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
     cfg["mic_gain"] = s.mic_gain;
     cfg["qmx_audio_in"] = s.audio_in;
     cfg["qmx_audio_out"] = s.audio_out;
+    cfg["keyer_port"] = s.keyer_port;
+    cfg["keyer_mode"] = keyer::mode_name(s.keyer_mode);
+    cfg["keyer_wpm"] = s.keyer_wpm;
+    cfg["keyer_swap"] = s.keyer_swap;
     save_config();
+    if (s.keyer_port != old.keyer_port || s.keyer_mode != old.keyer_mode
+        || s.keyer_wpm != old.keyer_wpm || s.keyer_swap != old.keyer_swap || !paddle_error.empty()) {
+        paddle_error = start_paddle();
+        if (!paddle_error.empty())
+            std::fprintf(stderr, "%s\n", paddle_error.c_str());
+    }
 
     const bool on_qmx = radio && std::strcmp(radio->caps.kind, "qmx") == 0;
     if (connect_now || (on_qmx && rewire && !sim)) {
@@ -1467,6 +1488,62 @@ void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
     } else {
         apply_all();                       // the microphone gain is shared with other radios
     }
+}
+
+std::optional<double> Panel::calibrate_smeter(double ref_dbm)
+{
+    const std::shared_ptr<Radio> r = radio;
+    if (!r || !r->streaming || std::strcmp(r->caps.kind, "qmx") != 0 || tx_on || ext_tx
+        || r->adc_overflow || levels_.size() < 10)
+        return std::nullopt;
+    // the median of the last second, not one reading: the level follows peaks at once
+    std::vector<double> lv(levels_.begin(), levels_.end());
+    std::nth_element(lv.begin(), lv.begin() + lv.size() / 2, lv.end());
+    const double level = lv[lv.size() / 2];
+    // the meter shows level_dbfs - gain + smeter_cal (see tick())
+    const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
+    const double cal = std::round((ref_dbm - (level - gain)) * 10.0) / 10.0;
+    cfg["qmx_smeter_cal"] = cal;
+    r->caps.smeter_cal = cal;
+    save_config();
+    return cal;
+}
+
+// ---- CW key ------------------------------------------------------------------------------
+
+std::string Panel::start_paddle()
+{
+    paddle.reset();
+    const std::string port = cfg["keyer_port"].str();
+    if (port.empty())
+        return "";
+    // the QMX keys or PTTs from DTR if it is set to: never hold its own port's lines up
+    std::vector<std::string> qmx_ports = {cfg["qmx_port"].str()};
+    for (const qmx::Port &p : qmx::find())
+        qmx_ports.push_back(p.tty);
+    if (std::find(qmx_ports.begin(), qmx_ports.end(), port) != qmx_ports.end())
+        return "CW key: " + port + " is the QMX's own port, not a separate adapter";
+    try {
+        paddle = std::make_unique<keyer::Paddle>(
+            port, keyer::mode_from(cfg["keyer_mode"].str()).value_or(keyer::Mode::IAMBIC_B),
+            cfg["keyer_wpm"].num(20.0), cfg["keyer_swap"].boolean(),
+            [this](bool down) { on_paddle(down); });
+    } catch (const std::exception &e) {
+        return std::string("CW key: ") + e.what();
+    }
+    return "";
+}
+
+void Panel::on_paddle(bool down)           // the paddle's thread
+{
+    std::shared_ptr<Radio> r;
+    {
+        std::lock_guard<std::mutex> g(radio_lock_);
+        r = radio;
+    }
+    // only in CW, and not over the panel's own transmission; key up always goes through
+    if (r && (!down || (!tx_on && r->mode() == Mode::CW)))
+        r->cw_key(down);
 }
 
 namespace {
@@ -1573,7 +1650,8 @@ struct Dialog {
         gtk_box_append(GTK_BOX(box), buttons);
     }
 
-    void add(const char *caption, GtkWidget *control, const char *hint)
+    /// The hint's label, if there is one.
+    GtkWidget *add(const char *caption, GtkWidget *control, const char *hint)
     {
         gtk_grid_attach(GTK_GRID(grid), new_label(caption, "setcap", 0.0f), 0, line, 1, 1);
         gtk_widget_set_halign(control, GTK_IS_SWITCH(control) ? GTK_ALIGN_START : GTK_ALIGN_FILL);
@@ -1587,7 +1665,9 @@ struct Dialog {
             gtk_label_set_max_width_chars(GTK_LABEL(h), 46);  // window's height is known
             gtk_widget_set_margin_bottom(h, 6);
             gtk_grid_attach(GTK_GRID(grid), h, 1, line++, 1, 1);
+            return h;
         }
+        return nullptr;
     }
 
     void button(const char *label, bool primary, Fn fn)
@@ -1604,7 +1684,9 @@ struct Dialog {
 struct SettingsForm {
     Panel *panel;
     GtkWidget *win, *port, *usb_tx, *iq_swap, *cal, *mic;
+    GtkWidget *kport, *kmode, *kwpm, *kswap;
     std::vector<std::string> ports;        // what each line of the port list stands for
+    std::vector<std::string> kports;       // ... and of the CW key's
     std::optional<DeviceChoice> audio_in, audio_out;
 
     QmxSettings read() const
@@ -1618,6 +1700,12 @@ struct SettingsForm {
         s.mic_gain = gtk_spin_button_get_value(GTK_SPIN_BUTTON(mic));
         s.audio_in = audio_in->get();
         s.audio_out = audio_out->get();
+        const guint k = gtk_drop_down_get_selected(GTK_DROP_DOWN(kport));
+        s.keyer_port = k < kports.size() ? kports[k] : "";
+        const guint m = gtk_drop_down_get_selected(GTK_DROP_DOWN(kmode));
+        s.keyer_mode = keyer::MODES[std::min<size_t>(m, std::size(keyer::MODES) - 1)];
+        s.keyer_wpm = gtk_spin_button_get_value(GTK_SPIN_BUTTON(kwpm));
+        s.keyer_swap = gtk_switch_get_active(GTK_SWITCH(kswap));
         return s;
     }
 };
@@ -1675,9 +1763,32 @@ void Panel::show_qmx_settings()
     gtk_switch_set_active(GTK_SWITCH(form->iq_swap), now.iq_swap);
     d.add("Swap I and Q", form->iq_swap, "Turn on if the scope is mirrored.");
 
-    form->cal = gtk_spin_button_new_with_range(-80.0, 20.0, 1.0);
+    form->cal = gtk_spin_button_new_with_range(-140.0, 60.0, 0.5);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(form->cal), 1);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->cal), now.smeter_cal);
-    d.add("S-meter calibration", form->cal, "Signal level in dBm that reads full scale.");
+    GtkWidget *cal_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(form->cal, TRUE);
+    gtk_box_append(GTK_BOX(cal_row), form->cal);
+    GtkWidget *cal_btn = gtk_button_new_with_label("Calibrate S9 (−73 dBm)");
+    gtk_widget_add_css_class(cal_btn, "key");
+    gtk_box_append(GTK_BOX(cal_row), cal_btn);
+    GtkWidget *cal_hint = d.add("S-meter calibration", cal_row,
+                                "Signal level in dBm that reads full scale. To calibrate, tune "
+                                "a −73 dBm signal (signal generator, QRP Labs XG3) into the "
+                                "passband and press Calibrate; it is stored at once.");
+    on_signal(cal_btn, "clicked", [form, cal_hint] {
+        const std::optional<double> cal = form->panel->calibrate_smeter(S9_DBM);
+        if (cal) {
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->cal), *cal);
+            gtk_label_set_label(GTK_LABEL(cal_hint),
+                                fmt("Calibrated and stored: the signal now reads S9 (%.0f dBm).",
+                                    S9_DBM).c_str());
+        } else {
+            gtk_label_set_label(GTK_LABEL(cal_hint),
+                                "Nothing to calibrate against: connect the QMX and tune a −73 dBm "
+                                "signal into the passband (receiving, without overload).");
+        }
+    });
 
     form->audio_in.emplace(audio_devices(true), now.audio_in, "QMX sound card, directly");
     d.add("I/Q audio source", form->audio_in->widget, nullptr);
@@ -1685,6 +1796,46 @@ void Panel::show_qmx_settings()
     d.add("Transmit audio sink", form->audio_out->widget,
           "If the desktop sound server (PipeWire, PulseAudio) holds the QMX card, "
           "choose the QMX here as that server's device.");
+
+    // CW key: serial ports that are not a QMX, plus the saved choice if it is gone.
+    std::vector<std::string> knames = {"None"};
+    form->kports = {""};
+    for (const std::string &p : keyer::ports())
+        if (std::find(form->ports.begin(), form->ports.end(), p) == form->ports.end()) {
+            form->kports.push_back(p);
+            knames.push_back(p);
+        }
+    guint ksel = 0;
+    for (size_t i = 1; i < form->kports.size(); ++i)
+        if (form->kports[i] == now.keyer_port)
+            ksel = guint(i);
+    if (!now.keyer_port.empty() && !ksel) {
+        form->kports.push_back(now.keyer_port);
+        knames.push_back(now.keyer_port + "   (not connected)");
+        ksel = guint(form->kports.size() - 1);
+    }
+    std::vector<const char *> kstrings;
+    for (const std::string &n : knames)
+        kstrings.push_back(n.c_str());
+    kstrings.push_back(nullptr);
+    form->kport = gtk_drop_down_new_from_strings(kstrings.data());
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(form->kport), ksel);
+    d.add("CW key port", form->kport,
+          "A USB serial adapter: dit (or a straight key) to CTS, dah to DSR, the common to "
+          "RTS. Keys the QMX in CW mode.");
+
+    const char *const kmodes[] = {"Straight key / bug", "Iambic A", "Iambic B", nullptr};
+    form->kmode = gtk_drop_down_new_from_strings(kmodes);
+    for (size_t i = 0; i < std::size(keyer::MODES); ++i)
+        if (keyer::MODES[i] == now.keyer_mode)
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(form->kmode), guint(i));
+    d.add("Keyer", form->kmode, nullptr);
+    form->kwpm = gtk_spin_button_new_with_range(5.0, 60.0, 1.0);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->kwpm), now.keyer_wpm);
+    d.add("Keyer speed (WPM)", form->kwpm, nullptr);
+    form->kswap = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(form->kswap), now.keyer_swap);
+    d.add("Swap paddles", form->kswap, nullptr);
 
     // Read the form before the window goes, apply after: applying may reconnect.
     auto finish = [form](bool connect_now) {
@@ -1832,6 +1983,9 @@ bool Panel::tick()
             scope->push(rx.spectrum());
         const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
         meter->dbm = rx.level_dbfs - gain + r->caps.smeter_cal;
+        levels_.push_back(rx.level_dbfs);
+        if (levels_.size() > 30)
+            levels_.pop_front();
         if (r->caps.max_power > 0) {       // the radio measures its own output
             const double fwd = r->fwd_power, swr = r->swr;
             const double w = std::isnan(fwd) ? 0.0 : fwd;
@@ -1843,8 +1997,10 @@ bool Panel::tick()
             meter->po_text.reset();
         }
         meter->queue_draw();
-    } else if (tx_on) {
-        set_tx(false);
+    } else {
+        levels_.clear();
+        if (tx_on)
+            set_tx(false);
     }
     if (tx_on && monotonic() - tx_since > TX_TIMEOUT)
         set_tx(false);
@@ -1862,10 +2018,16 @@ bool Panel::tick()
             const std::string fw =
                 !i.fw.empty() ? i.fw : i.version ? fmt("%d.%d", i.version / 10, i.version % 10) : "";
             status = (i.name.empty() ? "Radio" : i.name) + "  ·  "
-                     + (sim ? "simulated band" : r->label()) + (fw.empty() ? "" : "  ·  fw " + fw);
+                     + (sim ? "simulated band" : r->label()) + (fw.empty() ? "" : "  ·  fw " + fw)
+                     + (paddle_error.empty() ? "" : "  ·  " + paddle_error);
         } else if (r && monotonic() - conn_t_ > 2.0) {
             const std::string err = r->error();
             status = !err.empty() ? err : "No response from " + r->label() + " — retrying";
+        }
+        if (paddle && !paddle->running()) {   // unplugged
+            paddle_error = "CW key: " + paddle->error();
+            std::fprintf(stderr, "%s\n", paddle_error.c_str());
+            paddle.reset();
         }
         set_label(status_label, status);
     }
@@ -1878,6 +2040,7 @@ void Panel::on_close()
         return;
     closed_ = true;
     rigctld->stop();
+    paddle.reset();                        // its thread calls on_paddle()
     if (settings_win)
         gtk_window_destroy(GTK_WINDOW(settings_win));
     disconnect();
