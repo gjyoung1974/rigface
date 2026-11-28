@@ -560,6 +560,7 @@ std::vector<MenuNode> qmx_menu()
             {"CAT config", 0, 0, "", {{"MM Effect", 5, 7, "Immediate", {}}, {"Callsign", 2, 10, "N0CALL", {}}}},
             {"Factory reset", 1, 0, "", {}},
         }},
+        {"Protection", 0, 0, "", {{"Max. PA voltage", 8, 4, "11.5", {}}}},
         {"Band config.[16]", 0, 0, "", {}},
     };
 }
@@ -632,9 +633,12 @@ int serve_qmx(int iq_port, int parent)
     Band band;
     band.rate = 48000;
     std::map<std::string, int64_t> st = {{"FA", 7100000}, {"FB", 7100000}, {"MD", 2}, {"TQ", 0},
-                                         {"KD", 0}, {"Q9", 0}, {"SS", 2}, {"FR", 0}, {"FT", 0},
+                                         {"KD", 0}, {"Q9", 0}, {"SS", 2},
                                          {"RT", 0}, {"KS", 20}, {"SR", 0}};
     int64_t rit = 0;                       // Hz, used while RT1
+    int vfo_mode = 0;                      // 0 VFO A, 1 VFO B, 2 split (A receives, B transmits)
+    auto rx_vfo = [&st, &vfo_mode]() -> int64_t { return vfo_mode == 1 ? st["FB"] : st["FA"]; };
+    auto tx_vfo = [&st, &vfo_mode]() -> int64_t { return vfo_mode ? st["FB"] : st["FA"]; };
     std::string ky;                        // CW text not yet sent
     double ky_next = 0.0;                  // when its next character is done
     std::vector<MenuNode> menu = qmx_menu();
@@ -646,9 +650,9 @@ int serve_qmx(int iq_port, int parent)
     const size_t n = 480;                  // 10 ms per datagram
     double next_t = now_s();
 
-    auto lo = [&st, &rit]() -> int64_t {
+    auto lo = [&st, &rit, &rx_vfo]() -> int64_t {
         const int64_t md = st["MD"];
-        return st["FA"] + (st["RT"] ? rit : 0) - QMX_IF - (md == 3 ? QMX_CW : md == 7 ? -QMX_CW : 0);
+        return rx_vfo() + (st["RT"] ? rit : 0) - QMX_IF - (md == 3 ? QMX_CW : md == 7 ? -QMX_CW : 0);
     };
 
     // MM: menu discovery (path?), Get (path) and Set (path=value)
@@ -675,11 +679,15 @@ int serve_qmx(int iq_port, int parent)
         }
         if ((n->type == 3 || n->type == 4) && !all_digits(v))
             return "?";
+        if (n->type == 8 && (v.empty() || v.find_first_not_of("0123456789.") != std::string::npos))
+            return "?";
+        if (n->type == 2 && v.empty())     // the radio refuses empty text; " " clears it
+            return "?";
         if ((n->type == 2 || n->type == 3) && v.size() > size_t(n->param))
             return "?";
         if (n->type == 4 && std::stoi(v) > 255)
             return "?";
-        n->value = v;
+        n->value = v.substr(0, v.find_last_not_of(' ') + 1);
         return "";
     };
 
@@ -689,11 +697,12 @@ int serve_qmx(int iq_port, int parent)
         const bool sending = st["KD"] || st["TQ"] || !ky.empty();
         if ((code == "TX" || code == "RX") && arg.empty()) {
             st["TQ"] = code == "TX" && !st["SR"];          // SWR protection: no transmit
-            if (code == "RX")              // (the real radio's behaviour with KY is not documented)
-                ky.clear();
+            // RX; does not stop KY text on the real radio (1_04_009): nothing does
         } else if (code == "KD" && arg == "1" && st["SR"]) {
             return "";
         } else if (code == "KY") {         // CW text for the keyer; TS-480 compatibility off
+            if (arg.empty() && st["MD"] != 3 && st["MD"] != 7)
+                return "?";                // as the real radio, outside CW
             if (arg.empty())
                 return ky.empty() ? "KY2" : ky.size() > 60 ? "KY1" : "KY0";
             if (arg[0] != ' ' || ky.size() + arg.size() - 1 > 80)
@@ -707,9 +716,10 @@ int serve_qmx(int iq_port, int parent)
             const bool tx = st["TQ"] || st["KD"] || !ky.empty();
             const int64_t rt = rit;
             std::snprintf(out, sizeof out, "IF%011lld     %c%04lld%d0000%d%d%d0%d000 ",
-                          static_cast<long long>(tx && st["FT"] ? st["FB"] : st["FA"]),
+                          static_cast<long long>(tx ? tx_vfo() : rx_vfo()),
                           rt < 0 ? '-' : '+', static_cast<long long>(std::llabs(rt)),
-                          int(st["RT"]), int(tx), int(st["MD"]), 0, int(st["FT"]));
+                          int(st["RT"]), int(tx), int(st["MD"]), int(vfo_mode == 1),
+                          int(vfo_mode == 2));
             return out;
         } else if ((code == "RU" || code == "RD") && all_digits(arg)) {
             rit += (code == "RU" ? 1 : -1) * std::stoll(arg);
@@ -735,6 +745,20 @@ int serve_qmx(int iq_port, int parent)
                 out += (i ? "|" : "") + l->second[i];
             return out;
         } else if (code == "MU" && arg.empty()) {
+        } else if (code == "FR" || code == "FT" || code == "SP") {
+            // FR and FT both set the VFO mode: 0 A, 1 B, 2 split; SP1 is split
+            if (arg.empty())
+                return code + (code == "FR" ? (vfo_mode == 1 ? "1" : "0")
+                               : code == "FT" ? (vfo_mode ? "1" : "0")
+                                              : (vfo_mode == 2 ? "1" : "0"));
+            if (code == "SP" && (arg == "0" || arg == "1"))
+                vfo_mode = arg == "1" ? 2 : vfo_mode == 2 ? 0 : vfo_mode;
+            else if (code != "SP" && (arg == "0" || arg == "1" || arg == "2"))
+                vfo_mode = arg[0] - '0';
+            else
+                return "?";
+        } else if (code == "MD" && !arg.empty() && !ky.empty()) {
+            return "?";                    // as the real radio, while it sends KY text
         } else if (code == "TQ" && !arg.empty()) {
             return "?";                    // read only
         } else if (code == "TQ") {         // transmitting, also when keyed with KD1;
@@ -805,7 +829,7 @@ int serve_qmx(int iq_port, int parent)
         if (st["KD"] || st["TQ"] || !ky.empty()) {   // receiver sees only our own carrier
             x = band.noise(n, false);
             if (st["KD"] || !ky.empty()) {
-                const int64_t tx = st["FT"] ? st["FB"] : st["FA"];
+                const int64_t tx = tx_vfo();
                 Carrier carrier(double(tx - band.rx_freq), band.n0, band.rate);
                 for (cfloat &v : x)
                     v += carrier.next() * 0.1f;

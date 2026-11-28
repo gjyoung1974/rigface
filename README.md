@@ -194,8 +194,9 @@ demodulates it here. What is different from an HPSDR radio:
   setting). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE from a
   voice mode borrows CW mode while it is held.
 - DIGI puts the radio in its DIGI mode (`MD6;`).
-- Split puts the transmit frequency in VFO B (`FB`) and transmits on it
-  (`FT1;`), so keying at the radio itself honours it too. A radio that does
+- Split puts the transmit frequency in VFO B (`FB`) and sets the radio's
+  split VFO mode (`FT2;`: receive A, transmit B), so keying at the radio
+  itself honours it too. A radio that does
   not take `FT` gets VFO A moved to the transmit frequency for each over
   instead (then only transmit from the panel is split).
 - The radio's state is read ten times a second with one `IF;` (transmitting,
@@ -222,9 +223,10 @@ changing the port or audio routing reconnects the radio.
 **CW memories:** in CW mode, F1–F8 (or the CW MEM keys, which appear in
 CW mode) send a stored
 message with the QMX's own keyer: the text goes to its 80-character buffer
-with `KY`, a part at a time as it empties (`KY;` is polled), so the timing
-is the radio's and long messages never overflow it. Esc or STOP ends the
-message, and the radio shows as TX (RADIO) while it sends. Edit the eight
+with `KY`, a word at a time just before it runs out (`KY;` is polled), so
+the timing is the radio's and long messages never overflow it. Esc or STOP
+ends the message after the word being sent (nothing stops the radio sending
+what it already has), and the radio shows as TX (RADIO) while it sends. Edit the eight
 messages and your callsign (`{CALL}` in a message) in **RADIO → CW memories…**;
 they are saved as `cw_mem` and `cw_call`. The WPM key sets one speed for the
 QMX's keyer (`KS`, sent at connect and on every change), the memories and
@@ -273,8 +275,12 @@ If the desktop picks the QMX as its default sound device, receive audio would
 be played into the radio; choose your speakers and microphone in
 **RADIO → Audio devices…** (or the system sound settings).
 
-This backend has only been run against the simulator (`rigface-sim --qmx`),
-which was written from the QMX manuals — not yet against a real QMX.
+This backend has been tried on a real QMX (20–10 m, firmware 1_04_009): CAT,
+I/Q, split, CW memories, voice and the menu. The simulator
+(`rigface-sim --qmx`) follows what that radio did where it differs from
+the CAT manual: `FT1;` is VFO B, not split; `KY;` is refused outside CW;
+`RX;` does not stop `KY` text; the menu has a type 8 (decimal) the manual
+leaves out; an empty menu text is refused.
 
 # Requirements
 
@@ -321,7 +327,6 @@ mode. The S-meter calibration is a nominal constant on HPSDR radios
 (`smeter_cal`); only the QMX has the calibrate button. On the QMX: setting
 RIT from the panel (RIT set on the radio is followed), and `TA` tone
 steering, which is for programs that make their own FSK tones (WSJT-X's
-audio goes to the QMX's DIGI mode instead). The QMX's `FT`, `IF`, `KY`,
-`SR`, `MM` and `MD6` handling is written from the CAT manual and tried only
-against the simulator; the manual names no way to stop a `KY` message
-outside TS-480 mode, so STOP sends `RX;`.
+audio goes to the QMX's DIGI mode instead). The QMX's power reading (`PC`)
+is shown as the manual describes it (tenths of a watt); on firmware 1_04_009
+a CW carrier reads 12.5 W and DIGI reads 0, which is not yet explained.
