@@ -129,9 +129,31 @@ demodulates it here. What is different from an HPSDR radio:
 
 These are set in **RADIO → QMX settings…**: the serial port (automatic by
 default), whether to transmit this computer's microphone, microphone gain,
-I/Q swap, S-meter calibration and the audio routing, which is a choice of
-the sound devices the system reports. Changes are saved at once; changing
-the port or audio routing reconnects the radio.
+I/Q swap, S-meter calibration, the audio routing (a choice of the sound
+devices the system reports) and a CW key. Changes are saved at once;
+changing the port or audio routing reconnects the radio.
+
+**S-meter calibration:** feed the QMX a −73 dBm (S9) signal — a signal
+generator, or the QRP Labs XG3 on its S9 setting — tune it into the
+passband, give it a second to settle and press **Calibrate S9 (−73 dBm)**.
+The median passband level over the last second is taken as S9 and stored
+in `qmx_smeter_cal` at once. It refuses while transmitting, overloaded
+(OVF) or within a second of retuning.
+
+**CW key:** a paddle or straight key on a separate USB serial adapter (an
+FTDI or CH340 cable with its modem lines brought out): dit, or a straight
+key or bug, to CTS; dah to DSR; the common to RTS (RTS and DTR are held
+asserted as the supply). Choose the adapter as the **CW key port**, then
+the keyer (straight, iambic A or B), its speed and whether to swap the
+paddles. The timing is made here and goes to the radio as `KD1;` / `KD0;`,
+written as soon as the contacts change rather than queued behind CAT
+polling, and `RX;` follows half a second after the last element. It keys
+only in CW mode and not while the panel itself is transmitting; a key held
+down for 15 s is treated as stuck and released until it opens. The
+sidetone is the QMX's own. The QMX's CAT port is never offered or accepted
+as the key port, since asserting DTR on it can key the radio. Config keys:
+`keyer_port` (empty = none), `keyer_mode` (`straight`, `iambic_a`,
+`iambic_b`), `keyer_wpm`, `keyer_swap`.
 
 The same things as config keys: `qmx_port` (empty = find the radio on USB),
 `qmx_iq_swap` (true if the scope is mirrored), `qmx_smeter_cal`
@@ -154,6 +176,14 @@ was written from the QMX manuals — not yet against a real QMX.
     ./build/rigface --demo
     make test            # rigctld protocol and DSP tests (no display needed)
     make check           # that, and a smoke test against the simulator (needs a display)
+    sudo make install    # /usr/local/bin; PREFIX= and DESTDIR= as usual
+    make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
+
+Every push and pull request is built and tested (the smoke test under Xvfb)
+by GitHub Actions in Debian bookworm, for amd64 and arm64; the `.deb`
+packages are attached to the run, and to a GitHub release when a `v*` tag is
+pushed. They install on Raspberry Pi OS (64-bit), Debian bookworm or later
+and Ubuntu 24.04 or later: `sudo apt install ./rigface_*.deb`.
 
 `protocol.Radio` and `qmx.Radio` share one interface (described at the top of
 `protocol.Radio`), including what the radio can do — sample rates, modes,
@@ -164,9 +194,11 @@ to it. A third radio is another such class plus a line in `Panel.connect`.
 
 This is beta software, expect things to be broken!
 
-CW keying (paddle/straight key) from the panel, and a real power/SWR readout
-on HPSDR radios — there the meter shows the drive setting while transmitting.
-Split always transmits in the receive VFO's mode. The S-meter calibration is
-a nominal constant per radio type (`smeter_cal`). On the QMX: RIT. The QMX's
+A real power/SWR readout on HPSDR radios — there the meter shows the drive
+setting while transmitting. The CW key on a serial adapter keys only a QMX,
+and there is no keyboard-to-CW (`KY`) or USB HID paddle input yet. Split
+always transmits in the receive VFO's mode. The S-meter calibration is a
+nominal constant on HPSDR radios (`smeter_cal`); only the QMX has the
+calibrate button. On the QMX: RIT. The QMX's
 `FT`, `TQ` and `MD6` handling is written from the CAT manual and tried only
 against the simulator.

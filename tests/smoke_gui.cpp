@@ -1,6 +1,8 @@
 // Drive the real C++ window against the simulator and check it responds.
 //
 //   make check        (needs a display; plays no sound)
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -96,6 +98,8 @@ struct RigClient {
         });
     }
 } rig_client;
+
+std::vector<double> meter_readings;
 
 struct Step {
     int wait_ms;                           // before running this step
@@ -279,6 +283,58 @@ const std::vector<Step> STEPS = {
      }},
     {1200, [](Panel &p) {
          check("released at the radio: back to RX", !p.ext_tx && !p.muted && label(p.b_trx) == "RX");
+         p.on_paddle(true);                // as keyer::Paddle would, but in USB
+     }},
+    {500, [](Panel &p) {
+         check("CW key ignored outside CW mode", !p.ext_tx && !p.muted);
+         p.on_paddle(false);
+         p.set_mode(Mode::CW);
+     }},
+    {700, [](Panel &p) { p.on_paddle(true); }},
+    {700, [](Panel &p) {
+         // the CW LO is 12.7 kHz below the dial: bin 512 + 12700 / 48000 * 1024
+         const size_t at = peak_bin(p);
+         check("CW key: KD1 keys a carrier on the dial frequency", at >= 778 && at <= 788);
+         check("CW key: panel shows TX", p.ext_tx && label(p.b_trx) == "TX (RADIO)" && p.muted);
+         p.on_paddle(false);
+     }},
+    {1500, [](Panel &p) {
+         check("CW key up: back to RX after the hang time", !p.ext_tx && !p.muted && label(p.b_trx) == "RX");
+         p.set_mode(Mode::USB);
+         QmxSettings s = p.qmx_settings();
+         check("CW key settings defaults", s.keyer_port.empty() && s.keyer_mode == keyer::Mode::IAMBIC_B
+                                               && s.keyer_wpm == 20 && !p.paddle);
+         s.keyer_port = "/dev/rigface-no-such-port";
+         s.keyer_wpm = 25;
+         p.apply_qmx_settings(s);
+         check("CW key on a missing port reported",
+               !p.paddle && p.paddle_error.find("no-such-port") != std::string::npos
+                   && p.cfg["keyer_wpm"].num() == 25);
+         s.keyer_port.clear();
+         p.apply_qmx_settings(s);
+         check("CW key turned off", !p.paddle && p.paddle_error.empty());
+         check("no S-meter calibration on a level just retuned", !p.calibrate_smeter());
+     }},
+    {1200, [](Panel &p) {
+         const std::optional<double> cal = p.calibrate_smeter();
+         check("S-meter calibration stored", cal && p.cfg["qmx_smeter_cal"].num() == *cal
+                                                 && p.radio->caps.smeter_cal == *cal);
+     }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) { meter_readings.push_back(p.meter->dbm); }},
+    {100, [](Panel &p) {
+         meter_readings.push_back(p.meter->dbm);
+         std::sort(meter_readings.begin(), meter_readings.end());
+         const double median = meter_readings[meter_readings.size() / 2];
+         std::printf("     meter %.1f dBm (median of 1 s) after calibrating to S9\n", median);
+         check("S-meter reads S9 after calibration", std::fabs(median - S9_DBM) < 4.0);
      }},
     {700, [](Panel &p) {
          check("QMX follows VFO", p.radio->rx_freq == 7'030'000);

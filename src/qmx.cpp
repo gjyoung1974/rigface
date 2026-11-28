@@ -270,7 +270,10 @@ void QmxRadio::open_port()
     // The QMX can be set to key or PTT from DTR; never hold it asserted.
     int lines = TIOCM_DTR | TIOCM_RTS;
     ioctl(fd, TIOCMBIC, &lines);
-    fd_ = fd;
+    {
+        std::lock_guard<std::mutex> g(write_lock_);
+        fd_ = fd;
+    }
     buf_.clear();
     dirty_ = false;
 }
@@ -279,6 +282,7 @@ void QmxRadio::write(const std::string &text)
 {
     // CAT is terminated by ';' only: a carriage return would drop the
     // port into the QMX's terminal mode.
+    std::lock_guard<std::mutex> g(write_lock_);
     if (::write(fd_, text.data(), text.size()) < 0)
         throw IoError(std::strerror(errno));
 }
@@ -451,6 +455,42 @@ void QmxRadio::end_tx()
     swr = NAN;
 }
 
+// ---- CW key ------------------------------------------------------------------
+
+constexpr double KEY_HANG = 0.5;           // seconds of key up before RX;
+
+bool QmxRadio::cw_key(bool down)           // the key's thread
+{
+    std::lock_guard<std::mutex> g(write_lock_);
+    if (down == key_down_)
+        return true;
+    // not over a transmission of the panel's own (TRANSMIT, TUNE)
+    if (down && (fd_ < 0 || !streaming || tx_state != TX_NONE))
+        return false;
+    if (fd_ >= 0 && ::write(fd_, down ? "KD1;" : "KD0;", 4) < 0) {
+        // the radio thread finds out about a dead port for itself
+    }
+    key_down_ = down;
+    if (down)
+        key_rx_ = true;
+    else
+        key_up_at_ = monotonic();
+    return true;
+}
+
+/// Back to receive once the key has been left up for KEY_HANG.
+void QmxRadio::key_hang(double now)
+{
+    if (!key_rx_ || key_down_ || now - key_up_at_ < KEY_HANG)
+        return;
+    std::lock_guard<std::mutex> g(write_lock_);
+    if (key_down_)                         // keyed again meanwhile
+        return;
+    key_rx_ = false;
+    if (::write(fd_, "RX;", 3) < 0)
+        throw IoError(std::strerror(errno));
+}
+
 // ---- thread ------------------------------------------------------------------
 
 void QmxRadio::run()
@@ -469,13 +509,20 @@ void QmxRadio::run()
             try {
                 if (tx_state != TX_NONE)
                     end_tx();
+                if (key_down_ || key_rx_)
+                    write("KD0;RX;");
                 if (!alive_)
                     write("FT0;Q90;");     // simplex, and hand the sound card back
             } catch (const IoError &) {
             }
-            ::close(fd_);
         }
-        fd_ = -1;
+        {
+            std::lock_guard<std::mutex> g(write_lock_);
+            if (fd_ >= 0)
+                ::close(fd_);
+            fd_ = -1;
+            key_down_ = key_rx_ = false;
+        }
         tx_state = TX_NONE;
         hw_tx = false;
         {
@@ -582,6 +629,7 @@ void QmxRadio::session()
             audio_err = start_iq();
             last_iq_ = now;
         }
+        key_hang(now);
         if (now - last_ok_ > 3.0)
             throw IoError("no answer to CAT commands");
         streaming = iq_ && now - last_iq_ < 1.0;

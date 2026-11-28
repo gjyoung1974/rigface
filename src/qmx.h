@@ -15,7 +15,7 @@
 // (`FB`) and transmits on it (`FT1;`); a radio that refuses FT has VFO A moved
 // to the transmit frequency for each over instead. Transmit keyed at the radio
 // itself (its PTT, key or paddle) is noticed by polling `TQ;` and shown as
-// `hw_tx`.
+// `hw_tx`. A key read by this program (keyer.h) sends `KD1;` / `KD0;` itself.
 //
 // Command reference: "QMX CAT programming manual", firmware 1_04_003.
 #pragma once
@@ -74,6 +74,9 @@ public:
     void set_mic_gain(double gain) override { mic_gain_ = gain; }
 
     void send_mic(const float *samples, size_t n) override;
+    /// `KD1;` / `KD0;` written at once, not in the radio's thread, so the
+    /// timing of a paddle is kept; `RX;` follows once the key has been up a while.
+    bool cw_key(bool down) override;
 
     bool usb_tx_audio = true;              // tell the radio to transmit the audio we send it
 
@@ -99,6 +102,12 @@ private:
     void follow_panel(double now);
     void read_tq(double now);
     void read_power();
+    void key_hang(double now);
+
+    std::mutex write_lock_;                // the port: radio thread and cw_key()
+    std::atomic<bool> key_down_{false};    // keyed by cw_key()
+    std::atomic<bool> key_rx_{false};      // ... and RX; not yet sent since
+    std::atomic<double> key_up_at_{0.0};
 
     std::atomic<Mode> mode_{Mode::USB};
     std::atomic<double> mic_gain_{4.0};

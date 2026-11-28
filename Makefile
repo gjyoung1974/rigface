@@ -5,6 +5,8 @@
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
 #   make test       the rigctld protocol and DSP tests; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
+#   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
+#   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
 #   make clean
 #
 # Packages needed for the front panel (Debian / Ubuntu / Raspberry Pi OS):
@@ -16,6 +18,8 @@ WARN     := -Wall -Wextra
 STD      := -std=c++20
 BUILD    := build
 PKGS     := gtk4 gstreamer-1.0
+PREFIX   ?= /usr/local
+DESTDIR  ?=
 
 SIM_SRC := src/sim_main.cpp src/sim.cpp
 GUI_SRC := $(filter-out $(SIM_SRC),$(wildcard src/*.cpp))
@@ -24,7 +28,7 @@ GUI_OBJ := $(GUI_SRC:src/%.cpp=$(BUILD)/%.o)
 
 # Only the front panel needs GTK and GStreamer: the simulator builds without
 # them, so their absence is an error only when the front panel is asked for.
-ifneq ($(filter gui check $(BUILD)/rigface $(BUILD)/smoke_gui,$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
+ifneq ($(filter gui check install deb $(BUILD)/rigface $(BUILD)/smoke_gui,$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
   MISSING := $(strip $(foreach p,$(PKGS),$(if $(shell pkg-config --exists $(p) && echo ok),,$(p))))
   ifneq ($(MISSING),)
     $(error Missing development packages for: $(MISSING). See the top of this Makefile)
@@ -80,12 +84,32 @@ $(BUILD)/test_rigctl: tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rig
 $(BUILD)/test_dsp: tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_dsp.cpp src/dsp.cpp src/radio.cpp -lm
 
-test: $(BUILD)/test_rigctl $(BUILD)/test_dsp
+# The CW keyer's timing alone.
+$(BUILD)/test_keyer: tests/test_keyer.cpp src/keyer.cpp src/radio.cpp src/keyer.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_keyer.cpp src/keyer.cpp src/radio.cpp -pthread
+
+test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer
 	$(BUILD)/test_rigctl
 	$(BUILD)/test_dsp
+	$(BUILD)/test_keyer
 
 check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui
+
+# --demo finds rigface-sim next to rigface, so both go in the same directory.
+install: gui
+	install -Dm755 $(BUILD)/rigface $(DESTDIR)$(PREFIX)/bin/rigface
+	install -Dm755 $(BUILD)/rigface-sim $(DESTDIR)$(PREFIX)/bin/rigface-sim
+	install -Dm644 packaging/rigface.desktop $(DESTDIR)$(PREFIX)/share/applications/io.github.rigface.desktop
+	install -Dm644 README.md $(DESTDIR)$(PREFIX)/share/doc/rigface/README.md
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/rigface $(DESTDIR)$(PREFIX)/bin/rigface-sim \
+	      $(DESTDIR)$(PREFIX)/share/applications/io.github.rigface.desktop
+	rm -rf $(DESTDIR)$(PREFIX)/share/doc/rigface
+
+deb: gui
+	packaging/build-deb.sh
 
 $(BUILD):
 	mkdir -p $@
@@ -93,5 +117,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check clean
+.PHONY: all sim gui test check install uninstall deb clean
 -include $(wildcard $(BUILD)/*.d)
