@@ -72,6 +72,65 @@ std::string cw_chunk(std::string &queue, size_t room)
     return out;
 }
 
+namespace {
+
+/// Morse for what cw_text lets through; prosigns are the radio's characters.
+const char *morse(char c)
+{
+    static const char *letters[26] = {".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..",
+                                      ".---", "-.-", ".-..", "--", "-.", "---", ".--.", "--.-", ".-.",
+                                      "...", "-", "..-", "...-", ".--", "-..-", "-.--", "--.."};
+    static const char *figures[10] = {"-----", ".----", "..---", "...--", "....-",
+                                      ".....", "-....", "--...", "---..", "----."};
+    if (c >= 'A' && c <= 'Z')
+        return letters[c - 'A'];
+    if (c >= '0' && c <= '9')
+        return figures[c - '0'];
+    switch (c) {
+    case '/': return "-..-.";
+    case '?': return "..--..";
+    case '.': return ".-.-.-";
+    case ',': return "--..--";
+    case '=': return "-.--.";              // KN
+    case '+': return ".-.-.";
+    case '-': return "-....-";
+    case '\'': return ".----.";
+    case '"': return ".-..-.";
+    case '(': return "-.--.";
+    case ')': return "-.--.-";
+    case '[': return "-...-";              // BT
+    case '_': return ".-.-.";              // AR
+    case '<': return ".-...";              // AS
+    case '#': return "........";           // HH
+    case '>': return "...-.-";             // SK
+    case '\\': return "-...-.-";            // BK
+    case '%': return "...-.";              // SN
+    case '!': return "-.-.--";
+    case '@': return ".--.-.";
+    case ':': return "---...";
+    case '&': return ".-...";
+    case '$': return "...-..-";
+    }
+    return "-----";                        // unknown: as long as a long character
+}
+
+}  // namespace
+
+double cw_seconds(const std::string &text, int wpm)
+{
+    int units = 0;
+    for (char c : text) {
+        if (c == ' ') {
+            units += 4;                    // a word gap is 7, the character gap before it 3
+            continue;
+        }
+        for (const char *m = morse(c); *m; ++m)
+            units += *m == '.' ? 2 : 4;    // the element and the gap after it
+        units += 2;                        // character gap: 3 in all
+    }
+    return units * 1.2 / std::max(wpm, 5);
+}
+
 std::vector<std::string> split_bar(const std::string &text)
 {
     std::vector<std::string> out;
@@ -96,8 +155,6 @@ std::optional<MenuItem> parse_menu_item(const std::string &body)
     it.type = std::stoi(body.substr(0, a));
     it.param = std::stoi(body.substr(a + 1, b - a - 1));
     it.name = body.substr(b + 1);
-    if (it.type > MenuItem::MASK)
-        return std::nullopt;
     // a grid page says how many columns it has: "Band config.[16]"
     const size_t open = it.name.rfind('[');
     if (!it.name.empty() && it.name.back() == ']' && open != std::string::npos
@@ -154,7 +211,8 @@ bool MenuReader::step(const Query &query)
 
 std::vector<std::string> menu_set_commands(const MenuItem &item, const std::string &value)
 {
-    std::vector<std::string> out = {"MM" + item.path + "=" + value};
+    const std::string v = value.empty() && item.type == MenuItem::STRING ? " " : value;
+    std::vector<std::string> out = {"MM" + item.path + "=" + v};
     if (item.type == MenuItem::LIST || item.type == MenuItem::MASK) {
         auto at = std::find(item.choices.begin(), item.choices.end(), value);
         if (at != item.choices.end())

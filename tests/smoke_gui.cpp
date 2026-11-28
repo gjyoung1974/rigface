@@ -426,7 +426,7 @@ const std::vector<Step> STEPS = {
     {900, [](Panel &p) {
          // VFO B 22.7 kHz above the CW LO: bin 512 + 22700 / 48000 * 1024; on VFO A it would be 783
          const size_t at = peak_bin(p);
-         check("QMX split TUNE goes out on VFO B (FT1)", at >= 990 && at <= 1002);
+         check("QMX split TUNE goes out on VFO B (FT2)", at >= 990 && at <= 1002);
          key(p, "Escape");
      }},
     {600, [](Panel &p) {
@@ -557,8 +557,10 @@ const std::vector<Step> STEPS = {
          check("long CW memory sending", p.qmx_radio()->cw_sending && p.ext_tx);
          key(p, "Escape");
      }},
-    {1200, [](Panel &p) {
-         check("Esc stops CW memory", !p.qmx_radio()->cw_sending && !p.ext_tx);
+    {1800, [](Panel &p) {
+         // the radio finishes the word it has (nothing stops KY), then TX hangs 0.5 s;
+         // the whole message would take 6.6 s
+         check("Esc stops CW memory after the word", !p.qmx_radio()->cw_sending && !p.ext_tx);
          p.set_mode(Mode::USB);
          check("CW memories only in CW", !p.send_cw_memory(3) && !gtk_widget_get_visible(p.cw_row));
          p.read_qmx_menu([](bool ok) { menu_read = ok; });
