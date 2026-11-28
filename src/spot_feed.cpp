@@ -141,33 +141,6 @@ std::optional<std::string> https_get(const char *host, const char *path, GCancel
     return resp;
 }
 
-/// Telnet negotiation (IAC sequences) out of the stream; refuse every option.
-std::string strip_telnet(const std::string &in, std::string &reply)
-{
-    std::string out;
-    for (size_t i = 0; i < in.size(); ++i) {
-        const unsigned char ch = static_cast<unsigned char>(in[i]);
-        if (ch != 255) {
-            out += char(ch);
-            continue;
-        }
-        if (i + 1 >= in.size())
-            break;
-        const unsigned char cmd = static_cast<unsigned char>(in[i + 1]);
-        if (cmd >= 251 && cmd <= 254 && i + 2 < in.size()) {    // WILL WONT DO DONT
-            const unsigned char opt = static_cast<unsigned char>(in[i + 2]);
-            if (cmd == 251)                // WILL -> DONT
-                reply += std::string{char(255), char(254), char(opt)};
-            else if (cmd == 253)           // DO -> WONT
-                reply += std::string{char(255), char(252), char(opt)};
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    return out;
-}
-
 void cluster_loop(const StatePtr &st, const std::string &host, int port, const std::string &call,
                   GCancellable *c)
 {
@@ -218,7 +191,7 @@ void cluster_loop(const StatePtr &st, const std::string &host, int port, const s
             }
             quiet = 0;
             std::string reply;
-            pending += strip_telnet(std::string(buf, size_t(n)), reply);
+            pending += spots::strip_telnet(std::string(buf, size_t(n)), reply);
             if (!reply.empty())
                 send(reply);
             if (!logged_in) {

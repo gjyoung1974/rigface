@@ -1,3 +1,7 @@
 build/
 packaging/tools/
 *.AppImage
+xcuserdata/
+*.xcuserstate
+ios/build/
+.DS_Store

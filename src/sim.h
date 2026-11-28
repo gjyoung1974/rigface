@@ -12,6 +12,7 @@
 // the receiver so the signal shows on the scope.
 #pragma once
 
+#include <atomic>
 #include <complex>
 #include <cstdint>
 #include <map>
@@ -59,10 +60,12 @@ private:
 /// Samples -> Protocol-1 receive payload (I24 Q24 mic16, big-endian).
 std::vector<uint8_t> pack24(const std::vector<cfloat> &x);
 
-/// Serve Protocol 1 until the process is killed, or until the process with
-/// id `parent` (if not 0) is gone. Returns 1 if the port cannot be used.
+/// Serve Protocol 1 until the process is killed, until the process with id
+/// `parent` (if not 0) is gone, or until *stop is set (for a simulator run as
+/// a thread, where there are no processes to start: the iPad). Returns 1 if
+/// the port cannot be used.
 int serve(int port = 1024, const std::string &host = "0.0.0.0", bool verbose = false,
-          int parent = 0);
+          int parent = 0, const std::atomic<bool> *stop = nullptr);
 
 /// Simulated QMX. Prints the CAT pseudo-terminal's path, then runs.
 int serve_qmx(int iq_port, int parent = 0);
