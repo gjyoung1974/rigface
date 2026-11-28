@@ -135,6 +135,7 @@ const char *const DEFAULTS = R"({
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
+ "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
  "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false
 })";
 
@@ -624,7 +625,9 @@ void Panel::build()
     b_split = badge("SPLIT", "warn");
     b_nb = badge("NB");
     b_nr = badge("NR");
-    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_nb, b_nr, b_ovf})
+    b_anf = badge("ANF");
+    b_apf = badge("APF");
+    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_nb, b_nr, b_anf, b_apf, b_ovf})
         gtk_box_append(GTK_BOX(top), b);
     clock = new_label("", "clock", 1.0f);
     gtk_widget_set_hexpand(clock, TRUE);
@@ -690,12 +693,38 @@ void Panel::build()
     k_agc = key("", [this] { cycle_agc(); }, "AGC");
     k_nb = key("", [this] { cycle_nb(); }, "NB");
     k_nr = key("", [this] { cycle_nr(); }, "NR");
+    k_anf = key("", [this] { toggle_anf(); }, "ANF");
+    k_apf = key("", [this] { cycle_apf(); }, "APF");
     k_step = key("", [this] { cycle_step(); }, "STEP");
     k_span = key("", [this] { cycle_span(); }, "SPAN");
+    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_anf, &k_apf, &k_step, &k_span})
+        gtk_box_append(GTK_BOX(r), k->button);
+
+    r = row(left, "SCOPE");
     k_peak = key("", [this] { toggle_peak(); }, "PEAK");
     k_avg = key("", [this] { cycle_avg(); }, "AVG");
-    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_step, &k_span, &k_peak, &k_avg})
+    k_floor = key("", [this] { toggle_floor(); }, "FLOOR");
+    for (const Key *k : {&k_peak, &k_avg, &k_floor})
         gtk_box_append(GTK_BOX(r), k->button);
+    gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(r), gap);
+    gtk_box_append(GTK_BOX(r), new_label("CW", "rowcap", 0.0f));
+    k_pitch = key("", [this] { cycle_pitch(); }, "PITCH");
+    k_spot = key("ZERO-BEAT", [this] { zero_beat(); }, "SPOT");
+    for (const Key *k : {&k_pitch, &k_spot})
+        gtk_box_append(GTK_BOX(r), k->button);
+    // scroll over PITCH: 10 Hz a click
+    GtkEventController *ps = gtk_event_controller_scroll_new(GtkEventControllerScrollFlags(
+        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE));
+    g_signal_connect(ps, "scroll",
+                     G_CALLBACK(+[](GtkEventControllerScroll *, double, double dy, gpointer p) -> gboolean {
+                         auto *self = static_cast<Panel *>(p);
+                         self->set_cw_pitch(int(self->cfg["cw_pitch"].integer(600)) + (dy < 0 ? 10 : -10));
+                         return TRUE;
+                     }),
+                     this);
+    gtk_widget_add_controller(k_pitch.button, ps);
 
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_box_append(GTK_BOX(controls), right);
@@ -900,6 +929,14 @@ void Panel::apply_all()
     const int nr = int(std::clamp<int64_t>(cfg["nr"].integer(), 0, 3));
     rx.nb = nb;
     rx.nr = nr;
+    const bool cw = mode == Mode::CW;
+    const bool anf = cfg["anf"].boolean(), anf_live = anf && !cw && mode != Mode::FM;
+    const int apf = int(std::clamp<int64_t>(cfg["apf"].integer(), 0, 3)), apf_live = cw ? apf : 0;
+    const int pitch = int(std::clamp<int64_t>(cfg["cw_pitch"].integer(600), dsp::CW_PITCH_MIN,
+                                              dsp::CW_PITCH_MAX));
+    rx.anf = anf;
+    rx.apf = apf;
+    rx.cw_pitch = pitch;
     apply_radio();
 
     // A radio with an IF (the QMX) is not tuned to the centre of its I/Q.
@@ -909,6 +946,7 @@ void Panel::apply_all()
     scope->pass_lo = lo;
     scope->pass_hi = hi;
     scope->mark = off;
+    scope->cw_pitch = cw ? std::optional<int>(pitch) : std::nullopt;
     if (scope->rate != rate()) {
         scope->rate = rate();
         scope->clear();
@@ -945,6 +983,19 @@ void Panel::apply_all()
     set_label(k_nr.value, nr ? fmt("%d", nr) : "OFF");
     set_class(k_nb.button, "on", nb > 0);
     set_class(k_nr.button, "on", nr > 0);
+    // ANF is for voice and AM (it would notch a CW signal); APF, PITCH and SPOT for CW
+    gtk_widget_set_visible(b_anf, anf_live);
+    gtk_widget_set_visible(b_apf, apf_live > 0);
+    set_label(b_apf, fmt("APF %d Hz", int(std::lround(pitch / dsp::apf_q(apf)))));
+    set_label(k_anf.value, anf ? "ON" : "OFF");
+    set_class(k_anf.button, "on", anf_live);
+    set_label(k_apf.value, apf ? fmt("%d Hz", int(std::lround(pitch / dsp::apf_q(apf)))) : "OFF");
+    set_class(k_apf.button, "on", apf_live > 0);
+    gtk_widget_set_sensitive(k_anf.button, !cw && mode != Mode::FM);
+    gtk_widget_set_sensitive(k_apf.button, cw);
+    gtk_widget_set_sensitive(k_pitch.button, cw);
+    gtk_widget_set_sensitive(k_spot.button, cw);
+    set_label(k_pitch.value, fmt("%d Hz", pitch));
     set_label(b_mode, mode_name(mode));
     const int fi = filter_index(mode);
     const char *edited = passband_edited(mode, fi) ? "*" : "";
@@ -956,6 +1007,10 @@ void Panel::apply_all()
     const int avg = int(std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2));
     scope->peak_hold = pk;
     scope->avg = AVG_WEIGHTS[avg];
+    const bool fl = cfg["floor_auto"].boolean(true);
+    scope->auto_floor = fl;
+    set_label(k_floor.value, fl ? "AUTO" : "HOLD");
+    set_class(k_floor.button, "on", fl);
     set_label(k_peak.value, pk ? "ON" : "OFF");
     set_class(k_peak.button, "on", pk);
     set_label(k_avg.value, AVG_NAMES[avg]);
@@ -994,6 +1049,9 @@ void Panel::on_digit_tune(std::optional<int64_t> delta, int steps)
 
 void Panel::on_scope_tune(double f, bool snap)
 {
+    // a click in CW lands on the signal clicked: zero-beat within a few pixels
+    if (snap && vfo_mode() == Mode::CW && zero_beat(f, std::max(100.0, 4 * scope->hz_per_px())))
+        return;
     const double grid = snap ? std::max(step(), 100) : 10;
     set_freq(std::round(f / grid) * grid);
 }
@@ -1089,6 +1147,78 @@ void Panel::cycle_avg()
 {
     cfg["avg"] = int((std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2) + 1) % 3);
     apply_all();
+}
+
+void Panel::toggle_floor()
+{
+    const bool on = !cfg["floor_auto"].boolean(true);
+    cfg["floor_auto"] = on;
+    if (on)
+        scope->snap_floor();               // straight onto the noise as it is now
+    apply_all();
+}
+
+void Panel::toggle_anf()
+{
+    cfg["anf"] = !cfg["anf"].boolean();
+    apply_all();
+}
+
+void Panel::cycle_apf()
+{
+    cfg["apf"] = (std::clamp<int64_t>(cfg["apf"].integer(), 0, 3) + 1) % 4;
+    apply_all();
+}
+
+void Panel::set_cw_pitch(int hz)
+{
+    cfg["cw_pitch"] = std::clamp(hz, dsp::CW_PITCH_MIN, dsp::CW_PITCH_MAX);
+    apply_all();
+}
+
+void Panel::cycle_pitch(int dir)
+{
+    // 50 Hz steps from 400 to 900, wrapping; off the grid goes to the next mark
+    const int now = int(cfg["cw_pitch"].integer(600));
+    int next = dir > 0 ? (now / 50 + 1) * 50 : ((now + 49) / 50 - 1) * 50;
+    if (next > 900)
+        next = 400;
+    if (next < 400)
+        next = 900;
+    set_cw_pitch(next);
+}
+
+std::optional<double> Panel::zero_beat(std::optional<double> hz, double tol)
+{
+    if (vfo_mode() != Mode::CW || !scope->live || spot_.empty() || spot_frames_ < 6
+        || spot_rate_ != rate()) {
+        if (!hz)
+            set_label(k_spot.value, "WAIT");
+        return std::nullopt;
+    }
+    const int64_t f = vfo()["freq"].integer();
+    double lo, hi;                         // where to look, Hz from the I/Q centre
+    if (hz) {
+        lo = *hz - double(spot_center_) - tol;
+        hi = *hz - double(spot_center_) + tol;
+    } else {                               // the passband and a quarter of its width either side
+        const auto [plo, phi] = passband();
+        const double margin = 0.25 * (phi - plo);
+        const double dial = double(f - spot_center_);
+        lo = dial + plo - margin;
+        hi = dial + phi + margin;
+    }
+    const std::optional<double> at = dsp::find_peak(spot_, spot_rate_, lo, hi);
+    if (!at) {
+        if (!hz)
+            set_label(k_spot.value, "NO SIGNAL");
+        return std::nullopt;
+    }
+    const double target = std::round(double(spot_center_) + *at);
+    const double moved = target - double(f);
+    set_freq(target);
+    set_label(k_spot.value, fmt("%+d Hz", int(std::lround(moved))));
+    return moved;
 }
 
 void Panel::cycle_agc()
@@ -1979,8 +2109,22 @@ bool Panel::tick()
         show_tx();
     }
     if (live) {
-        if (rx.rate == scope->rate)
-            scope->push(rx.spectrum());
+        if (rx.rate == scope->rate) {
+            std::vector<float> power = rx.spectrum();
+            scope->push(power);
+            // zero-beat's spectrum: start over when the I/Q centre or the span moves
+            const int64_t centre = vfo()["freq"].integer() - offset_;
+            if (centre != spot_center_ || rx.rate != spot_rate_ || spot_.size() != power.size()) {
+                spot_ = std::move(power);
+                spot_center_ = centre;
+                spot_rate_ = rx.rate;
+                spot_frames_ = 0;
+            } else {
+                for (size_t i = 0; i < spot_.size(); ++i)
+                    spot_[i] = std::max(power[i], spot_[i] * 0.9f);
+                ++spot_frames_;
+            }
+        }
         const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
         meter->dbm = rx.level_dbfs - gain + r->caps.smeter_cal;
         levels_.push_back(rx.level_dbfs);

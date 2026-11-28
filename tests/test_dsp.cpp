@@ -200,6 +200,160 @@ void test_digi_transmit()
     check("DIGI transmit has flat gain (no microphone gain)", digi > 0.045 && digi < 0.055 && usb > 0.3);
 }
 
+
+/// Amplitude of the tone at `hz` in x[from..].
+double tone_amp(const std::vector<float> &x, double hz, size_t from = 0)
+{
+    double re = 0, im = 0;
+    for (size_t i = from; i < x.size(); ++i) {
+        const double ph = 2 * M_PI * hz * double(i) / FS;
+        re += x[i] * std::cos(ph);
+        im -= x[i] * std::sin(ph);
+    }
+    return 2.0 * std::hypot(re, im) / double(x.size() - from);
+}
+
+/// Run `x` through `f` in receiver-sized blocks.
+template <class F> std::vector<float> blocks(std::vector<float> x, F &&f)
+{
+    std::vector<float> out;
+    for (size_t at = 0; at < x.size(); at += 1008) {
+        std::vector<float> b(x.begin() + long(at), x.begin() + long(std::min(x.size(), at + 1008)));
+        f(b);
+        out.insert(out.end(), b.begin(), b.end());
+    }
+    return out;
+}
+
+void test_auto_notch()
+{
+    std::mt19937 rng(11);
+    std::normal_distribution<float> g(0.0f, 0.01f);
+    std::vector<float> noise(FS * 6 / 10), with_tone(noise.size());
+    for (size_t i = 0; i < noise.size(); ++i) {
+        noise[i] = g(rng);
+        with_tone[i] = noise[i] + 0.1f * float(std::sin(2 * M_PI * 1000.0 * double(i) / FS));
+    }
+    AutoNotch anf;
+    // the carrier switches on at t = 0; judge 100..200 ms after
+    std::vector<float> out = blocks(with_tone, [&](std::vector<float> &b) { anf.process(b); });
+    const size_t t100 = FS / 10, t200 = FS / 5;
+    std::vector<float> in_w(with_tone.begin() + t100, with_tone.begin() + t200);
+    std::vector<float> out_w(out.begin() + t100, out.begin() + t200);
+    const double cut = 20 * std::log10(tone_amp(out_w, 1000) / tone_amp(in_w, 1000));
+    std::printf("     ANF: carrier %.1f dB at 100-200 ms, %.1f dB after 300 ms\n", cut,
+                20 * std::log10(tone_amp(out, 1000, FS * 3 / 10) / tone_amp(with_tone, 1000, FS * 3 / 10)));
+    check("ANF takes a carrier down 20 dB within 100 ms", cut < -20);
+
+    // a carrier no stronger than the noise, judged 50..100 ms after it appears
+    std::vector<float> weak(noise.size());
+    for (size_t i = 0; i < noise.size(); ++i)
+        weak[i] = noise[i] + 0.0141f * float(std::sin(2 * M_PI * 1300.0 * double(i) / FS));
+    AutoNotch anf2;
+    std::vector<float> wout = blocks(weak, [&](std::vector<float> &b) { anf2.process(b); });
+    const size_t t50 = FS / 20;
+    std::vector<float> wi(weak.begin() + t50, weak.begin() + t100), wo(wout.begin() + t50, wout.begin() + t100);
+    const double wcut = 20 * std::log10(tone_amp(wo, 1300) / tone_amp(wi, 1300));
+    std::printf("     ANF: carrier at 0 dB SNR %.1f dB at 50-100 ms\n", wcut);
+    check("ANF takes a carrier as strong as the noise down 15 dB within 100 ms", wcut < -15);
+
+    AutoNotch quiet;
+    std::vector<float> nout = blocks(noise, [&](std::vector<float> &b) { quiet.process(b); });
+    const double kept = 20 * std::log10(rms(nout, FS / 10) / rms(noise, FS / 10));
+    std::printf("     ANF: white noise %+.2f dB\n", kept);
+    check("ANF passes noise (within 1 dB)", std::fabs(kept) < 1.0);
+
+    // through the receiver: a tone 1 kHz up in USB is notched, the same in CW is not
+    auto run = [](Mode mode, double lo, double hi) {
+        Receiver rx;
+        rx.agc = Agc::OFF;
+        rx.anf = true;
+        rx.set_mode(mode, lo, hi);
+        std::vector<float> all;
+        for (int b = 0; b < 30; ++b) {
+            std::vector<cfloat> iq(1008);
+            for (size_t i = 0; i < iq.size(); ++i) {
+                const double ph = 2 * M_PI * (mode == Mode::CW ? 0.0 : 1000.0) * double(b * 1008 + long(i)) / FS;
+                iq[i] = 0.01f * cfloat(float(std::cos(ph)), float(std::sin(ph)));
+            }
+            const std::vector<float> a = rx.process(FS, std::move(iq));
+            all.insert(all.end(), a.begin(), a.end());
+        }
+        return rms(all, all.size() / 2);
+    };
+    const double usb = run(Mode::USB, 100, 3000), cw = run(Mode::CW, -250, 250);
+    std::printf("     ANF in the receiver: USB tone rms %.4f, CW tone rms %.4f\n", usb, cw);
+    check("ANF works in USB and stands aside in CW", usb < 0.1 * cw);
+}
+
+void test_peak_filter()
+{
+    PeakFilter apf;
+    apf.set(600, apf_q(2));
+    const double on = 20 * std::log10(apf.response(600));
+    const double off_hi = 20 * std::log10(apf.response(750)), off_lo = 20 * std::log10(apf.response(450));
+    std::printf("     APF: %+.1f dB at the pitch, %+.1f / %+.1f dB 150 Hz either side\n", on, off_lo, off_hi);
+    check("APF lifts the pitch 12 dB", std::fabs(on - PeakFilter::GAIN_DB) < 0.1);
+    check("APF leaves 150 Hz away within 1 dB", off_hi < 1.0 && off_lo < 1.0);
+
+    // and in time: a 600 Hz tone comes out 12 dB up once settled
+    std::vector<float> tone(FS / 2);
+    for (size_t i = 0; i < tone.size(); ++i)
+        tone[i] = 0.01f * float(std::sin(2 * M_PI * 600.0 * double(i) / FS));
+    PeakFilter run;
+    run.set(600, apf_q(3));
+    std::vector<float> out = blocks(tone, [&](std::vector<float> &b) { run.process(b); });
+    const double gain = 20 * std::log10(tone_amp(out, 600, FS / 4) / 0.01);
+    check("APF tone gain in time", std::fabs(gain - PeakFilter::GAIN_DB) < 0.3);
+
+    // the CW pitch moves the tone a signal on the dial makes
+    Receiver rx;
+    rx.agc = Agc::OFF;
+    rx.cw_pitch = 700;
+    rx.set_mode(Mode::CW, -250, 250);
+    std::vector<float> all;
+    for (int b = 0; b < 20; ++b) {
+        std::vector<cfloat> iq(1008, cfloat(0.01f, 0.0f));
+        const std::vector<float> a = rx.process(FS, std::move(iq));
+        all.insert(all.end(), a.begin(), a.end());
+    }
+    std::vector<float> tail(all.begin() + long(all.size() / 2), all.end());
+    check("CW pitch 700 Hz", tone_fraction(tail, 700) > 0.9);
+}
+
+void test_find_peak()
+{
+    std::mt19937 rng(3);
+    std::normal_distribution<float> g(0.0f, 0.001f);
+    auto spectrum_of = [&](int rate, double hz, float amp) {
+        Receiver rx;
+        for (int b = 0; b < 2; ++b) {
+            std::vector<cfloat> iq(NFFT);
+            for (size_t i = 0; i < iq.size(); ++i) {
+                const double ph = 2 * M_PI * hz * double(b * NFFT + long(i)) / rate;
+                iq[i] = cfloat(g(rng), g(rng)) + amp * cfloat(float(std::cos(ph)), float(std::sin(ph)));
+            }
+            rx.process(rate, std::move(iq));
+        }
+        return rx.spectrum();
+    };
+    double worst = 0;
+    bool all_found = true;
+    for (const auto &[rate, hz] : {std::pair{192000, 1234.5}, {192000, -8711.2}, {48000, 12345.6},
+                                  {48000, -321.7}, {384000, 700.0}}) {
+        const std::optional<double> f = find_peak(spectrum_of(rate, hz, 0.01f), rate, hz - 300, hz + 300);
+        all_found &= f.has_value();
+        if (f)
+            worst = std::max(worst, std::fabs(*f - hz) / (double(rate) / NFFT));
+    }
+    std::printf("     spot: worst error %.3f bins\n", worst);
+    check("spot finds a carrier to within a tenth of a bin", all_found && worst < 0.1);
+    check("spot finds nothing in noise",
+          !find_peak(spectrum_of(192000, 0, 0.0f), 192000, -500, 500).has_value());
+    check("spot ignores the skirt of a signal outside the window",
+          !find_peak(spectrum_of(192000, 2000, 0.05f), 192000, 1000, 1850).has_value());
+}
+
 }  // namespace
 
 int main()
@@ -208,6 +362,9 @@ int main()
     test_noise_reduction();
     test_receiver_paths();
     test_digi_transmit();
+    test_auto_notch();
+    test_peak_filter();
+    test_find_peak();
     std::printf(failures ? "FAILED: %d check(s)\n" : "dsp test passed\n", failures);
     return failures ? 1 : 0;
 }
