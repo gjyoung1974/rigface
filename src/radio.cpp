@@ -14,6 +14,7 @@ const char *mode_name(Mode m)
     case Mode::CW: return "CW";
     case Mode::AM: return "AM";
     case Mode::FM: return "FM";
+    case Mode::DIGI: return "DIGI";
     }
     return "USB";
 }

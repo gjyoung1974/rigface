@@ -3,7 +3,7 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make test       the rigctld protocol test; no display or packages needed
+#   make test       the rigctld protocol and DSP tests; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make clean
 #
@@ -76,8 +76,13 @@ $(BUILD)/smoke_gui.o: tests/smoke_gui.cpp | $(BUILD) $(BUILD)/style_css.h
 $(BUILD)/test_rigctl: tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rigctl.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp
 
-test: $(BUILD)/test_rigctl
+# The noise blanker, noise reduction and transmit DSP alone, likewise.
+$(BUILD)/test_dsp: tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_dsp.cpp src/dsp.cpp src/radio.cpp -lm
+
+test: $(BUILD)/test_rigctl $(BUILD)/test_dsp
 	$(BUILD)/test_rigctl
+	$(BUILD)/test_dsp
 
 check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui

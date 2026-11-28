@@ -356,6 +356,17 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                      }),
                      this);
     gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(d));
+    GtkGesture *rc = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), GDK_BUTTON_SECONDARY);
+    g_signal_connect(rc, "pressed",
+                     G_CALLBACK(+[](GtkGestureClick *, int, double x, double, gpointer data) {
+                         auto *self = static_cast<Scope *>(data);
+                         const double w = std::max(1, gtk_widget_get_width(self->widget));
+                         if (self->on_tune_other)
+                             self->on_tune_other(double(self->center) + (x / w - 0.5) * self->rate);
+                     }),
+                     this);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(rc));
 }
 
 // ---- data
@@ -538,6 +549,32 @@ void Scope::draw(cairo_t *cr, int w, int h)
         }
         cairo_surface_destroy(surf);
         cairo_restore(cr);
+    }
+
+    // the other VFO: a dashed passband and marker, red when it is the transmit frequency
+    if (other_mark && std::abs(*other_mark) < rate / 2) {
+        const double r = split ? 1.0 : 0.55, g = split ? 0.45 : 0.75, b = split ? 0.3 : 1.0;
+        const double o0 = fx(*other_mark + other_lo), o1 = fx(*other_mark + other_hi);
+        const double dash[] = {4.0, 3.0};
+        cairo_save(cr);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1);
+        cairo_set_source_rgba(cr, r, g, b, split ? 0.12 : 0.06);
+        cairo_rectangle(cr, o0, 0, std::max(2.0, o1 - o0), spec_h);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, r, g, b, 0.75);
+        cairo_rectangle(cr, std::nearbyint(o0) + 0.5, 0.5, std::max(2.0, std::nearbyint(o1 - o0)),
+                        spec_h - 1);
+        cairo_stroke(cr);
+        const double ox = std::nearbyint(fx(*other_mark)) + 0.5;
+        cairo_set_source_rgba(cr, r, g, b, 0.5);
+        cairo_move_to(cr, ox, wf_y);
+        cairo_line_to(cr, ox, h);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        font(cr, 10);
+        cairo_set_source_rgba(cr, r, g, b, 0.95);
+        text(cr, other_label, ox, spec_h - 4, 0.5);
     }
 
     // tuned frequency marker

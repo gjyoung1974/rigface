@@ -16,8 +16,13 @@ namespace rigface {
 
 using cfloat = std::complex<float>;
 
-enum class Mode { LSB, USB, CW, AM, FM };
-inline constexpr Mode MODES[] = {Mode::LSB, Mode::USB, Mode::CW, Mode::AM, Mode::FM};
+/// DIGI is upper sideband for data modes (FT8, JS8Call...): flat transmit
+/// audio, no microphone gain, and on the QMX its own DIGI mode (`MD6;`).
+enum class Mode { LSB, USB, CW, AM, FM, DIGI };
+inline constexpr Mode MODES[] = {Mode::LSB, Mode::USB, Mode::CW, Mode::DIGI, Mode::AM, Mode::FM};
+
+/// Single sideband as the receiver and transmitter see it: DIGI is USB.
+inline bool is_usb(Mode m) { return m == Mode::USB || m == Mode::DIGI; }
 
 const char *mode_name(Mode m);
 std::optional<Mode> mode_from(const std::string &name);
@@ -99,6 +104,8 @@ public:
     std::atomic<int> if_offset{0};         // Hz from the centre of the I/Q to rx_freq
     std::atomic<double> fwd_power{NAN};    // measured watts / SWR while transmitting,
     std::atomic<double> swr{NAN};          // NaN when not known
+    /// Transmitting because of the radio's own PTT, key or paddle, not `mox`.
+    std::atomic<bool> hw_tx{false};
 
     /// Text for the status line when not streaming; empty if there is none.
     std::string error() const

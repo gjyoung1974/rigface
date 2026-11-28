@@ -24,11 +24,28 @@ Thus far two radios are supported:
 | Tune | scroll wheel or arrow keys (Up/Down = 10 steps); drag the scope |
 | Tune one digit | scroll over that digit, or click its top/bottom half |
 | Jump to a signal | click it on the scope or waterfall |
+| Set the other VFO / split TX frequency | right-click on the scope or waterfall |
 | Enter a frequency | type it and press Enter (`7.1` or `14074` = MHz / kHz) |
 | Band | band keys; each band remembers its last frequency and mode |
-| Filter / AGC / step / span | FUNC keys cycle through the choices |
+| Filter / AGC / NB / NR / step / span | FUNC keys cycle through the choices |
+| Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
 | Transmit | TRANSMIT toggles; Esc always returns to receive |
 | Carrier | TUNE, or TRANSMIT in CW mode |
+
+The other VFO is drawn on the scope as a dashed passband; with SPLIT on it
+turns red and is labelled TX, and while transmitting the big readout shows
+the transmit frequency. In split the transmitter uses the receive VFO's mode.
+
+**DIGI** is upper sideband for FT8, JS8Call and the like: the widest data
+filter (50–3000 Hz) and the transmit audio sent at the level the program
+gives it, without the microphone gain (keep it below the ALC; on a QMX this
+is also the radio's own DIGI mode, `MD6;`).
+
+**NB** is an impulse noise blanker on the raw I/Q ahead of the channel
+filter (ignition, electric fences, lightning crashes): levels 1–3 blank more
+and more readily. **NR** is spectral-subtraction noise reduction on the
+receive audio (not FM), levels 1–3 stronger; it adds about 10 ms of delay,
+and a carrier held for more than a second or so fades into the noise floor.
 
 Transmit drops automatically after three minutes or if the radio stops
 responding. Settings are saved to `~/.config/rigface/config.json` on
@@ -52,12 +69,14 @@ to rigctld directly. Then send that program's audio to the device chosen as
 the microphone above, and take its receive audio from the speaker device
 (a loopback such as a PipeWire null sink works for both).
 
-Commands served: `f F m M t T v V s S`, `l STRENGTH`, `q` and the long forms
-(`\set_freq` …), extended (`+f`) replies, plus what Hamlib's NET rigctl asks
-on connecting (`\dump_state`, `\chk_vfo`, `\get_powerstat`,
-`\get_lock_mode`). Data modes (`PKTUSB`, `PKTLSB`) map to USB / LSB; split
-is not available. `T 1` in a voice mode transmits the microphone, in CW a
-carrier, just as the TRANSMIT key does.
+Commands served: `f F m M t T v V s S i I x X`, `l STRENGTH`, `q` and the
+long forms (`\set_freq` …), extended (`+f`) replies, plus what Hamlib's NET
+rigctl asks on connecting (`\dump_state`, `\chk_vfo`, `\get_powerstat`,
+`\get_lock_mode`). `PKTUSB` is DIGI; `PKTLSB` maps to LSB. Split works
+(WSJT-X "Split Operation: Rig"): `S 1 VFOB` turns SPLIT on, `I` sets the
+other VFO; the transmit VFO is always the one not receiving. `T 1` in a voice
+or data mode transmits the microphone, in CW a carrier, just as the TRANSMIT
+key does; `t` also reads 1 while the radio is keyed at its own PTT.
 
 Config keys: `rigctld_port` (0 turns it off) and `rigctld_address`
 (`127.0.0.1`; `*` for every interface — there is no password, so only on a
@@ -75,11 +94,19 @@ demodulates it here. What is different from an HPSDR radio:
   dial. The exact figure is read from the radio (`PL;`, firmware 1_03_000 on).
 - Tuning or changing mode with the radio's own knobs is followed here. The
   panel drives VFO A in simplex; its A/B keys are its own two VFOs.
-- Transmit is done by the radio. TRANSMIT in LSB/USB/AM sends `TX;` and plays
+- Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
   this computer's microphone into the QMX sound card (the SSB source is set to
   USB with `SS0;`; set `qmx_usb_tx_audio` false to use the radio's own mic
   setting). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE from a
   voice mode borrows CW mode while it is held.
+- DIGI puts the radio in its DIGI mode (`MD6;`).
+- Split puts the transmit frequency in VFO B (`FB`) and transmits on it
+  (`FT1;`), so keying at the radio itself honours it too. A radio that does
+  not take `FT` gets VFO A moved to the transmit frequency for each over
+  instead (then only transmit from the panel is split).
+- Transmit keyed at the radio itself — its PTT, a key or paddle — is noticed
+  (`TQ;` is polled ten times a second): the panel shows TX (RADIO), mutes the
+  receive audio and shows the power and SWR until the radio is released.
 - The meter shows the measured power and SWR while transmitting. The PWR and
   RF sliders, SPAN and FM do not apply and are greyed out.
 - Needs firmware with the CAT commands above (written against the 1_04_003
@@ -111,7 +138,7 @@ was written from the QMX manuals — not yet against a real QMX.
     sudo apt install g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
     make                 # build/rigface and build/rigface-sim
     ./build/rigface --demo
-    make test            # rigctld protocol test (no display needed)
+    make test            # rigctld protocol and DSP tests (no display needed)
     make check           # that, and a smoke test against the simulator (needs a display)
 
 `protocol.Radio` and `qmx.Radio` share one interface (described at the top of
@@ -123,8 +150,9 @@ to it. A third radio is another such class plus a line in `Panel.connect`.
 
 This is beta software, expect things to be broken!
 
-CW keying (paddle/straight key), split (also over rigctld), noise reduction/blanker, and a real
-power/SWR readout on HPSDR radios — there the meter shows the drive setting
-while transmitting. The S-meter calibration is a nominal constant per radio
-type (`smeter_cal`). On the QMX: its DIGI mode, RIT, and showing transmit
-keyed at the radio itself (paddle or its own PTT).
+CW keying (paddle/straight key) from the panel, and a real power/SWR readout
+on HPSDR radios — there the meter shows the drive setting while transmitting.
+Split always transmits in the receive VFO's mode. The S-meter calibration is
+a nominal constant per radio type (`smeter_cal`). On the QMX: RIT. The QMX's
+`FT`, `TQ` and `MD6` handling is written from the CAT manual and tried only
+against the simulator.

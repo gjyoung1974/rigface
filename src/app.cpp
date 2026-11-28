@@ -56,7 +56,9 @@ const Passband *filters(Mode m)
     static const Passband cw[] = {{-500, 500}, {-250, 250}, {-125, 125}};
     static const Passband am[] = {{-4500, 4500}, {-3000, 3000}, {-1500, 1500}};
     static const Passband fm[] = {{-7500, 7500}, {-5000, 5000}, {-3500, 3500}};
+    static const Passband digi[] = {{50, 3000}, {200, 2800}, {300, 2400}};
     switch (m) {
+    case Mode::DIGI: return digi;
     case Mode::LSB: return lsb;
     case Mode::CW: return cw;
     case Mode::AM: return am;
@@ -64,6 +66,12 @@ const Passband *filters(Mode m)
     case Mode::USB: break;
     }
     return usb;
+}
+
+/// The filter a mode starts on: the widest for AM, FM and data, else the middle one.
+int default_filter(Mode m)
+{
+    return (m == Mode::AM || m == Mode::FM || m == Mode::DIGI) ? 0 : 1;
 }
 
 const int STEPS[] = {1, 10, 100, 1000, 5000, 10000};
@@ -74,7 +82,8 @@ const char *const DEFAULTS = R"({
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
- "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1"
+ "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
+ "split": false, "nb": 0, "nr": 0
 })";
 
 std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
@@ -375,12 +384,12 @@ struct PanelRig : rigctl::Rig {
                     best = i;
             p.cfg["fil"][mode_name(m)] = best;
         } else if (width == 0) {
-            p.cfg["fil"][mode_name(m)] = (m == Mode::AM || m == Mode::FM) ? 0 : 1;
+            p.cfg["fil"][mode_name(m)] = default_filter(m);
         }
         p.set_mode(m);
         return true;
     }
-    bool ptt() override { return p.tx_on; }
+    bool ptt() override { return p.tx_on || p.ext_tx; }
     bool set_ptt(bool on) override
     {
         p.set_tx(on);
@@ -392,6 +401,14 @@ struct PanelRig : rigctl::Rig {
         if (v != vfo())
             p.swap_vfo();
     }
+    bool split() override { return p.split(); }
+    void set_split(bool on) override
+    {
+        if (on != p.split())
+            p.toggle_split();
+    }
+    int64_t tx_freq() override { return p.other_vfo()["freq"].integer(); }
+    void set_tx_freq(int64_t hz) override { p.set_other_freq(double(hz)); }
     double strength() override { return p.meter->dbm + 73.0; }    // S9 is -73 dBm
     Caps caps() override { return p.caps(); }
 };
@@ -547,7 +564,10 @@ void Panel::build()
     b_agc = badge("");
     b_gain = badge("");
     b_ovf = badge("OVF", "off");
-    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_ovf})
+    b_split = badge("SPLIT", "warn");
+    b_nb = badge("NB");
+    b_nr = badge("NR");
+    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_nb, b_nr, b_ovf})
         gtk_box_append(GTK_BOX(top), b);
     clock = new_label("", "clock", 1.0f);
     gtk_widget_set_hexpand(clock, TRUE);
@@ -572,6 +592,9 @@ void Panel::build()
 
     scope = std::make_unique<Scope>([this](double f, bool snap) { on_scope_tune(f, snap); },
                                     [this](int n) { tune(double(n) * step()); });
+    scope->on_tune_other = [this](double f) {
+        set_other_freq(std::round(f / std::max(step(), 100)) * std::max(step(), 100));
+    };
     gtk_box_append(GTK_BOX(screen), scope->widget);
 
     // --- keys and knobs ---
@@ -593,15 +616,23 @@ void Panel::build()
         mode_keys.emplace_back(m, key(mode_name(m), [this, m] { set_mode(m); }));
         gtk_box_append(GTK_BOX(r), mode_keys.back().second.button);
     }
+    GtkWidget *gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(r), gap);
+    k_ab = key("A/B", [this] { swap_vfo(); });
+    k_aeqb = key("A=B", [this] { copy_vfo(); });
+    k_split = key("SPLIT", [this] { toggle_split(); });
+    for (const Key *k : {&k_ab, &k_aeqb, &k_split})
+        gtk_box_append(GTK_BOX(r), k->button);
 
     r = row(left, "FUNC");
     k_fil = key("", [this] { cycle_filter(); }, "FILTER");
     k_agc = key("", [this] { cycle_agc(); }, "AGC");
+    k_nb = key("", [this] { cycle_nb(); }, "NB");
+    k_nr = key("", [this] { cycle_nr(); }, "NR");
     k_step = key("", [this] { cycle_step(); }, "STEP");
     k_span = key("", [this] { cycle_span(); }, "SPAN");
-    k_ab = key("A/B", [this] { swap_vfo(); });
-    k_aeqb = key("A=B", [this] { copy_vfo(); });
-    for (const Key *k : {&k_fil, &k_agc, &k_step, &k_span, &k_ab, &k_aeqb})
+    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_step, &k_span})
         gtk_box_append(GTK_BOX(r), k->button);
 
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -745,8 +776,7 @@ void Panel::apply_caps()
 int Panel::filter_index(Mode mode)
 {
     const Json &saved = cfg["fil"].get(mode_name(mode));
-    const int64_t fallback = (mode == Mode::AM || mode == Mode::FM) ? 0 : 1;
-    return int(((saved.integer(fallback) % 3) + 3) % 3);
+    return int(((saved.integer(default_filter(mode)) % 3) + 3) % 3);
 }
 
 std::pair<double, double> Panel::passband()
@@ -760,9 +790,8 @@ void Panel::apply_radio()
 {
     if (!radio)
         return;
-    const int64_t f = vfo()["freq"].integer();
-    radio->rx_freq = f;
-    radio->tx_freq = f;
+    radio->rx_freq = vfo()["freq"].integer();
+    radio->tx_freq = tx_freq();
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
     radio->drive = int(std::lround(cfg["power"].num() * 2.55));
@@ -784,6 +813,10 @@ void Panel::apply_all()
     rx.agc = dsp::agc_from(agc).value_or(dsp::Agc::MID);
     const double af = cfg["af"].num() / 100.0;
     rx.volume = float(af * af * 3.0);
+    const int nb = int(std::clamp<int64_t>(cfg["nb"].integer(), 0, 3));
+    const int nr = int(std::clamp<int64_t>(cfg["nr"].integer(), 0, 3));
+    rx.nb = nb;
+    rx.nr = nr;
     apply_radio();
 
     // A radio with an IF (the QMX) is not tuned to the centre of its I/Q.
@@ -797,16 +830,38 @@ void Panel::apply_all()
         scope->rate = rate();
         scope->clear();
     }
+    // the other VFO on the scope: in split it carries this VFO's mode, as transmit does
+    const size_t cur = size_t(cfg["cur"].integer());
+    const bool sp = split();
+    Json &other = other_vfo();
+    const int64_t of = other["freq"].integer();
+    const Mode om = sp ? mode : mode_from(other["mode"].str()).value_or(Mode::USB);
+    const Passband &opb = filters(om)[filter_index(om)];
+    scope->other_mark = int(std::clamp<int64_t>(of - f + off, -10'000'000, 10'000'000));
+    scope->other_lo = opb.lo;
+    scope->other_hi = opb.hi;
+    scope->split = sp;
+    scope->other_label = std::string(sp ? "TX " : "") + (cur ? "A" : "B");
     scope->retune(f - off);
     scope->queue_draw();
-    freq->freq = f;
+    // the readout shows where the signal goes while transmitting in split
+    freq->freq = sp && (tx_on || ext_tx) ? of : f;
     freq->queue_draw();
 
-    const size_t cur = size_t(cfg["cur"].integer());
-    Json &other = cfg["vfo"][1 - cur];
-    set_label(vfo_label, cur ? "VFO B" : "VFO A");
-    set_label(sub_label, fmt("%s  %s  %s", cur ? "A" : "B", fmt_freq(other["freq"].integer()).c_str(),
-                             other["mode"].str().c_str()));
+    set_label(vfo_label, std::string(cur ? "VFO B" : "VFO A") + (sp ? "  RX" : ""));
+    set_label(sub_label, fmt("%s%s  %s  %s", sp ? "TX " : "", cur ? "A" : "B",
+                             fmt_freq(of).c_str(), sp ? mode_name(mode) : other["mode"].str().c_str()));
+    set_class(sub_label, "split", sp);
+    gtk_widget_set_visible(b_split, sp);
+    set_class(k_split.button, "on", sp);
+    gtk_widget_set_visible(b_nb, nb > 0);
+    gtk_widget_set_visible(b_nr, nr > 0);
+    set_label(b_nb, fmt("NB%d", nb));
+    set_label(b_nr, fmt("NR%d", nr));
+    set_label(k_nb.value, nb ? fmt("%d", nb) : "OFF");
+    set_label(k_nr.value, nr ? fmt("%d", nr) : "OFF");
+    set_class(k_nb.button, "on", nb > 0);
+    set_class(k_nr.button, "on", nr > 0);
     set_label(b_mode, mode_name(mode));
     const int fi = filter_index(mode);
     set_label(b_fil, fmt("FIL%d %s", fi + 1, fmt_width(lo, hi).c_str()));
@@ -921,7 +976,39 @@ void Panel::swap_vfo()
 void Panel::copy_vfo()
 {
     const Json now = vfo();
-    cfg["vfo"][size_t(1 - cfg["cur"].integer())] = now;
+    other_vfo() = now;
+    apply_all();
+}
+
+int64_t Panel::tx_freq()
+{
+    return (split() ? other_vfo() : vfo())["freq"].integer();
+}
+
+void Panel::toggle_split()
+{
+    if (tx_on)                             // not in the middle of an over
+        return;
+    cfg["split"] = !split();
+    apply_all();
+}
+
+void Panel::set_other_freq(double hz)
+{
+    const Caps c = caps();
+    other_vfo()["freq"] = std::clamp<int64_t>(std::llround(hz), c.freq_lo, c.freq_hi);
+    apply_all();
+}
+
+void Panel::cycle_nb()
+{
+    cfg["nb"] = (std::clamp<int64_t>(cfg["nb"].integer(), 0, 3) + 1) % 4;
+    apply_all();
+}
+
+void Panel::cycle_nr()
+{
+    cfg["nr"] = (std::clamp<int64_t>(cfg["nr"].integer(), 0, 3) + 1) % 4;
     apply_all();
 }
 
@@ -929,7 +1016,7 @@ void Panel::copy_vfo()
 void Panel::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
                      std::optional<Mode> mode)
 {
-    if (r != radio || tx_on)
+    if (r != radio || tx_on || ext_tx)
         return;
     if (f && r->rx_freq == *f)
         vfo()["freq"] = *f;
@@ -968,15 +1055,23 @@ void Panel::set_tx(bool on, bool tune)
             r->tx_carrier = false;
             r->tx_clear();
         }
-        muted = false;
         gtk_widget_remove_css_class(k_tx.button, "on");
         gtk_widget_remove_css_class(k_tune.button, "on");
     }
-    set_label(b_trx, on ? "TX" : "RX");
+    show_tx();
+}
+
+/// TX or RX on the indicators, whichever keyed it: this panel, or the radio's
+/// own PTT, key or paddle. Receive audio is muted while either transmits.
+void Panel::show_tx()
+{
+    const bool on = tx_on || ext_tx;
+    muted = on;
+    set_label(b_trx, on ? (tx_on ? "TX" : "TX (RADIO)") : "RX");
     set_class(b_trx, "rx", !on);
     set_class(b_trx, "tx", on);
     freq->tx = meter->tx = on;
-    freq->queue_draw();
+    apply_all();                           // the readout moves to the TX VFO in split
     meter->queue_draw();
 }
 
@@ -1585,6 +1680,10 @@ bool Panel::tick()
     }
     if (r && r->if_offset != offset_)      // the radio moved its LO (QMX in CW)
         apply_all();
+    if (const bool ext = live && r->hw_tx && !tx_on; ext != ext_tx) {
+        ext_tx = ext;                      // keyed (or released) at the radio itself
+        show_tx();
+    }
     if (live) {
         if (rx.rate == scope->rate)
             scope->push(rx.spectrum());
