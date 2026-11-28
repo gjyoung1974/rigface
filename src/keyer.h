@@ -54,7 +54,8 @@ private:
     double since_ = 0.0;
 };
 
-/// Serial ports that could hold a key: /dev/ttyUSB* and /dev/ttyACM*.
+/// Serial ports that could hold a key: /dev/ttyUSB* and /dev/ttyACM*
+/// (macOS: /dev/cu.usbserial*, /dev/cu.usbmodem* and the like).
 std::vector<std::string> ports();
 
 /// One key on one serial port, polled every millisecond in its own thread.

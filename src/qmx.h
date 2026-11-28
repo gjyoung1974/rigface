@@ -50,12 +50,16 @@ constexpr int IF_DEFAULT = 12000;          // used until / unless the radio answ
 
 struct Port {
     std::string tty;
-    int card;                              // ALSA card number, -1 if none was found
+    std::string audio_in;                  // GStreamer elements opening the sound card on the
+    std::string audio_out;                 // same USB device; empty if none was found
     std::string name;
 };
 
-/// QMX radios plugged into this machine.
+/// QMX radios plugged into this machine (qmx_usb_linux.cpp, qmx_usb_mac.cpp).
 std::vector<Port> find();
+
+/// A serial port named by the user, with the sound card of its USB device.
+Port port_at(const std::string &tty);
 
 Caps caps();
 

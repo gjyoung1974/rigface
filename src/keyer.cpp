@@ -108,10 +108,17 @@ std::vector<std::string> ports()
 {
     std::vector<std::string> out;
     std::error_code ec;
+#ifdef __APPLE__
+    // the call-out nodes: /dev/tty.* would wait for a carrier that never comes
+    const char *const kinds[] = {"cu.usbserial", "cu.usbmodem", "cu.wchusbserial", "cu.SLAB_USBtoUART"};
+#else
+    const char *const kinds[] = {"ttyUSB", "ttyACM"};
+#endif
     for (const fs::directory_entry &e : fs::directory_iterator("/dev", ec)) {
         const std::string name = e.path().filename().string();
-        if (name.rfind("ttyUSB", 0) == 0 || name.rfind("ttyACM", 0) == 0)
-            out.push_back(e.path().string());
+        for (const char *kind : kinds)
+            if (name.rfind(kind, 0) == 0)
+                out.push_back(e.path().string());
     }
     std::sort(out.begin(), out.end());
     return out;
