@@ -27,6 +27,7 @@ int md_code(Mode m)                        // 0: the QMX has no such mode
     case Mode::USB: return 2;
     case Mode::CW: return 3;
     case Mode::AM: return 5;
+    case Mode::DIGI: return 6;
     default: return 0;
     }
 }
@@ -38,6 +39,7 @@ std::optional<Mode> md_mode(long long code)
     case 2: return Mode::USB;
     case 3: return Mode::CW;
     case 5: return Mode::AM;
+    case 6: return Mode::DIGI;
     case 7: return Mode::CW;
     }
     return std::nullopt;
@@ -153,7 +155,7 @@ Caps caps()
     Caps c;
     c.kind = "qmx";
     c.rates = {RATE};
-    c.modes = {Mode::LSB, Mode::USB, Mode::CW, Mode::AM};
+    c.modes = {Mode::LSB, Mode::USB, Mode::CW, Mode::DIGI, Mode::AM};
     c.freq_lo = 10'000;                    // the radio refuses what its band filters don't cover
     c.freq_hi = 60'000'000;
     c.has_rf_gain = false;
@@ -231,7 +233,8 @@ void QmxRadio::send_mic(const float *samples, size_t n)
         for (size_t i = 0; i < n; ++i)
             peak = std::max(peak, double(std::fabs(samples[i])));
         env_ = std::max({peak, env_ * 0.97, 1e-6});
-        gain = std::min(mic_gain_.load(), 0.9 / env_);
+        // data modes: the program's audio level as it is, only kept below clipping
+        gain = std::min(mode_ == Mode::DIGI ? 1.0 : mic_gain_.load(), 0.9 / env_);
     }
     std::vector<float> scaled(samples, samples + n);
     for (float &v : scaled)
@@ -391,6 +394,11 @@ void QmxRadio::stop_iq()
 
 void QmxRadio::begin_tx(bool carrier)
 {
+    hw_tx = false;                         // ours now, whoever keyed first
+    if (split_ && !has_ft_) {              // no FT command: move VFO A for the over
+        set("FA" + std::to_string(tx_freq.load()) + ";");
+        tx_moved_ = true;
+    }
     if (carrier) {
         if (sent_mode_ != Mode::CW) {      // TUNE: borrow CW for a plain carrier
             set("MD3;");
@@ -419,6 +427,11 @@ void QmxRadio::begin_tx(bool carrier)
 void QmxRadio::end_tx()
 {
     set(tx_state == TX_KEY ? "KD0;RX;" : "RX;");
+    if (tx_moved_) {
+        tx_moved_ = false;
+        set("FA" + std::to_string(sent_freq.load()) + ";");
+        need_lo_ = true;
+    }
     if (restore_mode_) {
         restore_mode_ = false;
         const int code = sent_mode_ ? md_code(*sent_mode_) : 0;
@@ -457,13 +470,14 @@ void QmxRadio::run()
                 if (tx_state != TX_NONE)
                     end_tx();
                 if (!alive_)
-                    write("Q90;");         // hand the sound card back
+                    write("FT0;Q90;");     // simplex, and hand the sound card back
             } catch (const IoError &) {
             }
             ::close(fd_);
         }
         fd_ = -1;
         tx_state = TX_NONE;
+        hw_tx = false;
         {
             std::lock_guard<std::mutex> g(out_lock_);
             out_.reset();
@@ -484,15 +498,17 @@ void QmxRadio::session()
         fw.erase(i, 3);
     std::replace(fw.begin(), fw.end(), '_', '.');
     set_info(RadioInfo{"QMX", 0, fw});
-    // VFO A simplex, raw I/Q on the sound card, SSB audio from USB
-    set(std::string("FR0;Q91;") + (usb_tx_audio ? "SS0;" : ""));
-    sent_freq = -1;
+    // receive on VFO A, transmit on A until split is asked for, raw I/Q on
+    // the sound card, SSB audio from USB
+    set(std::string("FR0;FT0;Q91;") + (usb_tx_audio ? "SS0;" : ""));
+    sent_freq = sent_tx_ = -1;
     sent_mode_.reset();
-    need_lo_ = has_pl_ = true;
+    split_ = check_ft_ = tx_moved_ = false;
+    need_lo_ = has_pl_ = has_ft_ = true;
     double now = monotonic();
     last_iq_ = now;
     std::string audio_err = start_iq();
-    double t_audio = now, t_poll = now;
+    double t_audio = now, t_poll = now, t_tq = now;
 
     while (alive_) {
         now = monotonic();
@@ -509,6 +525,20 @@ void QmxRadio::session()
             t_set_ = now;
             need_lo_ = true;
         }
+        // split: VFO B holds the transmit frequency, FT1 transmits on it
+        const int64_t tf = tx_freq;
+        const bool split = tf != f;
+        if (split && tf != sent_tx_ && tx_state == TX_NONE) {
+            set("FB" + std::to_string(tf) + ";");
+            sent_tx_ = tf;
+        }
+        if (split != split_ && tx_state == TX_NONE) {
+            if (has_ft_)
+                set(split ? "FT1;" : "FT0;");
+            split_ = split;
+            check_ft_ = split && has_ft_;
+        }
+
         const Mode m = mode_;
         if (m != sent_mode_ && md_code(m) && tx_state == TX_NONE) {
             set("MD" + std::to_string(md_code(m)) + ";");
@@ -517,13 +547,23 @@ void QmxRadio::session()
             need_lo_ = true;
         }
 
-        if (need_lo_ && now - t_set_ > 0.15) {
+        if (need_lo_ && !tx_moved_ && now - t_set_ > 0.15) {
             read_lo();
-        } else if (tx_state != TX_NONE) {
+        } else if (tx_state != TX_NONE || hw_tx) {
             if (now - t_poll > 0.25) {     // also keeps the QMX's CAT timeout at bay
                 t_poll = now;
                 read_power();
             }
+            if (hw_tx && now - t_tq > 0.1) {
+                t_tq = now;
+                read_tq(now);
+            }
+        } else if (check_ft_) {            // did the radio take FT1? if not, split
+            check_ft_ = false;             // moves VFO A for each over instead
+            has_ft_ = to_int(query("FT")) == 1;
+        } else if (now - t_tq > 0.1) {     // keyed at the radio? (PTT, key, paddle)
+            t_tq = now;
+            read_tq(now);
         } else if (now - t_poll > 0.3) {
             t_poll = now;
             follow_panel(now);
@@ -586,8 +626,9 @@ void QmxRadio::follow_panel(double now)
     if (!(name && name != sent_mode_ && sent_mode_ == mode_.load()))
         name.reset();
     if (f) {
+        if (tx_freq == rx_freq)            // simplex: transmit follows; split: stays
+            tx_freq = *f;
         rx_freq = *f;
-        tx_freq = *f;
         sent_freq = *f;
     }
     if (name) {
@@ -598,6 +639,27 @@ void QmxRadio::follow_panel(double now)
         need_lo_ = true;
         if (on_panel)
             on_panel(f ? std::optional<int64_t>(*f) : std::nullopt, name);
+    }
+}
+
+/// Is the radio transmitting? Noticed here when it was keyed at the radio
+/// itself; hw_tx holds over short gaps (CW between elements, semi break-in).
+void QmxRadio::read_tq(double now)
+{
+    const std::optional<long long> tq = to_int(query("TQ"));
+    if (!tq || tx_state != TX_NONE)
+        return;
+    if (*tq == 1) {
+        if (!hw_tx) {
+            fwd_power = NAN;
+            swr = NAN;
+        }
+        hw_tx = true;
+        t_hw_ = now;
+    } else if (hw_tx && now - t_hw_ > 0.5) {
+        hw_tx = false;
+        fwd_power = NAN;
+        swr = NAN;
     }
 }
 

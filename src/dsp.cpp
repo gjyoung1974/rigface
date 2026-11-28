@@ -206,6 +206,150 @@ std::vector<cfloat> unpack_iq(const uint8_t *raw, size_t nbytes)
     return iq;
 }
 
+// ---- noise blanker -----------------------------------------------------------
+
+void NoiseBlanker::reset()
+{
+    rate_ = 0;
+    delay_.clear();
+    pos_ = 0;
+    mean_ = 0.0;
+    hang_ = run_ = 0;
+}
+
+void NoiseBlanker::process(std::vector<cfloat> &iq, int rate, int level)
+{
+    static const double THRESHOLD[] = {12.0, 8.0, 5.0};
+    const double thr = THRESHOLD[std::clamp(level, 1, 3) - 1];
+    if (rate != rate_) {
+        reset();
+        rate_ = rate;
+        delay_.assign(std::max<size_t>(2, size_t(rate) / 8000), cfloat());   // 125 us
+    }
+    if (iq.empty())
+        return;
+    if (mean_ <= 0.0) {                     // start from this block's mean
+        for (const cfloat &v : iq)
+            mean_ += std::abs(v);
+        mean_ = std::max(mean_ / double(iq.size()), 1e-12);
+    }
+    const size_t d = delay_.size();
+    const double a = 1.0 / (0.02 * rate);   // 20 ms mean
+    for (cfloat &v : iq) {
+        const double mag = std::abs(v);
+        if (mag > thr * mean_)
+            hang_ = std::max(hang_, 2 * d);  // from d samples back to d ahead
+        mean_ += a * (std::min(mag, thr * mean_) - mean_);   // an impulse barely moves it
+        mean_ = std::max(mean_, 1e-12);
+        const cfloat out = delay_[pos_];
+        delay_[pos_] = v;
+        pos_ = (pos_ + 1) % d;
+        if (hang_ && run_ > size_t(rate) / 500) {
+            // blanking for 2 ms is no impulse but a new level: take it as the mean
+            double m = 0.0;
+            for (const cfloat &x : delay_)
+                m += std::abs(x);
+            mean_ = std::max(m / double(d), 1e-12);
+            hang_ = run_ = 0;
+        }
+        if (hang_) {
+            --hang_;
+            ++run_;
+            ++blanked;
+            v = cfloat();
+        } else {
+            run_ = 0;
+            v = out;
+        }
+    }
+}
+
+// ---- noise reduction ---------------------------------------------------------
+
+NoiseReduction::NoiseReduction() : win_(FRAME)
+{
+    for (int n = 0; n < FRAME; ++n)        // periodic Hann, square-rooted: analysis x synthesis = Hann
+        win_[n] = static_cast<float>(std::sqrt(0.5 - 0.5 * std::cos(TWO_PI * n / FRAME)));
+    reset();
+}
+
+void NoiseReduction::reset()
+{
+    frame_.assign(FRAME, 0.0f);
+    pend_.clear();
+    acc_.assign(FRAME, 0.0f);
+    out_.assign(HOP, 0.0f);                 // so that a block's worth is always ready
+    power_.assign(BINS, 0.0);
+    smooth_.assign(BINS, 0.0);
+    gain_.assign(BINS, 1.0);
+    cur_min_.assign(BINS, HUGE_VAL);
+    mins_.assign(size_t(NSUB) * BINS, HUGE_VAL);
+    frames_ = 0;
+    primed_ = false;
+}
+
+double NoiseReduction::noise(int bin) const
+{
+    double m = cur_min_[bin];
+    for (int u = 0; u < NSUB; ++u)
+        m = std::min(m, mins_[size_t(u) * BINS + bin]);
+    return std::max(BIAS * m, 1e-20);
+}
+
+std::vector<float> NoiseReduction::process(const std::vector<float> &a, int level)
+{
+    pend_.insert(pend_.end(), a.begin(), a.end());
+    size_t used = 0;
+    while (pend_.size() - used >= size_t(HOP)) {
+        std::copy(frame_.begin() + HOP, frame_.end(), frame_.begin());
+        std::copy(pend_.begin() + used, pend_.begin() + used + HOP, frame_.begin() + HOP);
+        used += HOP;
+        frame(level);
+    }
+    pend_.erase(pend_.begin(), pend_.begin() + used);
+    std::vector<float> y(a.size(), 0.0f);
+    const size_t n = std::min(a.size(), out_.size());
+    std::copy(out_.begin(), out_.begin() + n, y.begin() + (a.size() - n));
+    out_.erase(out_.begin(), out_.begin() + n);
+    return y;
+}
+
+void NoiseReduction::frame(int level)
+{
+    static const double OVER[] = {1.5, 2.0, 3.0};      // how much noise to take off
+    static const double FLOOR[] = {0.25, 0.12, 0.06};  // the least a bin is scaled by
+    const int l = std::clamp(level, 1, 3) - 1;
+    static const Fft plan(FRAME);
+    std::vector<cfloat> x(FRAME);
+    for (int i = 0; i < FRAME; ++i)
+        x[i] = cfloat(frame_[i] * win_[i], 0.0f);
+    plan.forward(x.data());
+    for (int i = 0; i < BINS; ++i) {
+        const double p = double(x[i].real()) * x[i].real() + double(x[i].imag()) * x[i].imag();
+        power_[i] = primed_ ? 0.5 * power_[i] + 0.5 * p : p;
+        smooth_[i] = primed_ ? 0.85 * smooth_[i] + 0.15 * p : p;     // 35 ms, for the minimum
+        cur_min_[i] = std::min(cur_min_[i], smooth_[i]);
+        const double nf = noise(i);
+        const double g = std::max(FLOOR[l], 1.0 - OVER[l] * nf / std::max(power_[i], 1e-20));
+        gain_[i] = g > gain_[i] ? g : 0.6 * gain_[i] + 0.4 * g;   // open at once, close gently
+        x[i] *= float(gain_[i]);
+        if (i && i < FRAME / 2)
+            x[FRAME - i] *= float(gain_[i]);
+    }
+    primed_ = true;
+    if (++frames_ % SUBWIN == 0) {          // the oldest sub-window's minima give way
+        const size_t u = size_t(frames_ / SUBWIN % NSUB) * BINS;
+        std::copy(cur_min_.begin(), cur_min_.end(), mins_.begin() + long(u));
+        std::fill(cur_min_.begin(), cur_min_.end(), HUGE_VAL);
+    }
+    plan.inverse(x.data());
+    for (int i = 0; i < FRAME; ++i)
+        acc_[i] += x[i].real() * win_[i];
+    out_.insert(out_.end(), acc_.begin(), acc_.begin() + HOP);
+    std::copy(acc_.begin() + HOP, acc_.end(), acc_.begin());
+    std::fill(acc_.begin() + HOP, acc_.end(), 0.0f);
+}
+
 // ---- receiver --------------------------------------------------------------
 
 Receiver::Receiver()
@@ -284,6 +428,13 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
             std::copy(iq.begin(), iq.end(), ring_.end() - n);
         }
     }
+
+    const int nb_level = nb;
+    if (nb_level > 0)                       // impulses are shortest at the full rate
+        nb_.process(iq, in_rate, nb_level);
+    else if (nb_on_)
+        nb_.reset();
+    nb_on_ = nb_level;
 
     const double off = offset;
     if (off != 0.0 && n) {                  // radio with an IF: shift the signal to 0 Hz
@@ -379,6 +530,12 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
         for (size_t i = 0; i < k; ++i)
             a[i] = y[i].real();
     }
+    const int nr_level = nr;
+    if (nr_level > 0)
+        a = nr_.process(a, nr_level);
+    else if (nr_on_)
+        nr_.reset();
+    nr_on_ = nr_level;
     return run_agc(std::move(a));
 }
 
@@ -425,6 +582,8 @@ void Transmitter::set_mode(Mode mode)
         taps = bandpass(-2700, -300);
     else if (mode == Mode::USB)
         taps = bandpass(300, 2700);
+    else if (mode == Mode::DIGI)            // FT8 and the like use up to 3 kHz of audio
+        taps = bandpass(100, 3000);
     else
         taps = bandpass(-3000, 3000);
     std::lock_guard<std::mutex> g(lock_);
@@ -449,7 +608,7 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
         x.emplace_back(mic[i], 0.0f);
     tail_.assign(x.end() - (CH_TAPS - 1), x.end());
     std::vector<cfloat> y = fir_valid(*taps_, x);
-    const bool ssb = mode == Mode::LSB || mode == Mode::USB;
+    const bool ssb = mode == Mode::LSB || is_usb(mode);
 
     // ALC: never exceed 0.9 of full scale
     double peak = 0.0;
@@ -459,7 +618,8 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
         peak = std::max(peak, double(std::hypot(v.real(), v.imag())));
     }
     env_ = std::max({peak, env_ * 0.97, 1e-6});
-    const double gain = std::min(double(mic_gain), 0.9 / env_);
+    // data modes: the program's audio level as it is, only kept below clipping
+    const double gain = std::min(mode == Mode::DIGI ? 1.0 : double(mic_gain), 0.9 / env_);
 
     std::vector<uint8_t> out(8 * y.size(), 0);
     auto put = [&out](size_t i, int col, double v) {

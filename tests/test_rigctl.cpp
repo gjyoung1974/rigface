@@ -32,6 +32,8 @@ struct FakeRig : rigctl::Rig {
     int width = 2400, last_width = -99;
     bool tx = false, can_tx = true;
     int cur = 0;
+    bool sp = false;
+    int64_t tf = 14'000'000;
 
     int64_t freq() override { return f; }
     void set_freq(int64_t hz) override { f = hz; }
@@ -55,6 +57,10 @@ struct FakeRig : rigctl::Rig {
     }
     int vfo() override { return cur; }
     void set_vfo(int v) override { cur = v; }
+    bool split() override { return sp; }
+    void set_split(bool on) override { sp = on; }
+    int64_t tx_freq() override { return tf; }
+    void set_tx_freq(int64_t hz) override { tf = hz; }
     double strength() override { return -12.4; }
     Caps caps() override
     {
@@ -107,7 +113,20 @@ int main()
     expect(s, "V VFOC\n", "RPRT -1\n");
     expect(s, "s\n", "0\nVFOA\n");
     expect(s, "S 0 VFOA\n", "RPRT 0\n");
-    expect(s, "S 1 VFOB\n", "RPRT -11\n");
+    expect(s, "S 1 VFOB\n", "RPRT 0\n");
+    check("split on", rig.sp);
+    expect(s, "s\n", "1\nVFOB\n");
+    expect(s, "S 1 VFOA\n", "RPRT -11\n");     // transmit on the receive VFO: no
+    expect(s, "S 1 TX\n", "RPRT 0\n");
+    expect(s, "I 14025500\n", "RPRT 0\n");
+    check("split frequency set", rig.tf == 14'025'500);
+    expect(s, "i\n", "14025500\n");
+    expect(s, "I 99999999999\n", "RPRT -1\n");
+    expect(s, "X CW 0\n", "RPRT 0\n");
+    expect(s, "x\n", "CW\n2400\n");
+    expect(s, "S 0 VFOA\n", "RPRT 0\n");
+    check("split off", !rig.sp);
+    expect(s, "S 2 VFOB\n", "RPRT -1\n");
 
     expect(s, "l STRENGTH\n", "-12\n");
     expect(s, "l RFPOWER\n", "RPRT -11\n");

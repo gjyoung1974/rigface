@@ -31,6 +31,7 @@ window.rb {
 .clock { color: #c9d3df; font-size: 13px; font-weight: 600; }
 .vfo  { color: #6fb2ff; font-weight: 800; font-size: 13px; }
 .sub  { color: #7d8896; font-size: 12px; font-weight: 600; }
+.sub.split { color: #ff8a6a; }
 
 button.key {
   background-image: linear-gradient(#3b4049, #2a2e35);
