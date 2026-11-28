@@ -295,12 +295,11 @@ leaves out; an empty menu text is refused.
 
 ## macOS
 
-`Rigface.app` needs macOS 15 or newer, on Apple silicon (arm64) or Intel
-(x86_64); take the `.dmg` for your processor. It is self-contained: it
-carries its own GTK and GStreamer, so nothing else needs installing (no
-Homebrew, no Xcode). Open the `.dmg` (see [Downloads](#downloads)) and drag
-Rigface to Applications. A QMX needs only its USB cable: macOS has the
-drivers for its serial port and sound card.
+`Rigface.app` needs macOS 15 or newer, on Apple silicon (arm64); 
+The build It is self-contained: it carries its own GTK and GStreamer, 
+so nothing else needs installing (noHomebrew, no Xcode). Open the `.dmg`
+(see [Downloads](#downloads)) and drag Rigface to Applications.
+A QMX needs only its USB cable: macOS has the drivers for its serial port and sound card.
 
 Rigface is a zero-budget open source program, so the app is not signed or
 notarized with a paid Apple developer certificate. Because of that, macOS
