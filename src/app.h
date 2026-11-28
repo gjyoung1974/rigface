@@ -71,6 +71,15 @@ public:
     void select_band(const std::string &name);
     void set_mode(Mode mode);
     void cycle_filter();
+    /// Set this filter's passband, Hz from the carrier; with `shift`, keep its
+    /// width. Kept per mode and filter, until reset_passband().
+    void set_passband(double lo, double hi, bool shift = false);
+    void reset_passband();
+    /// A filter's passband: as dragged, else the preset.
+    std::pair<double, double> filter_passband(Mode mode, int index);
+    bool passband_edited(Mode mode, int index);
+    void toggle_peak();
+    void cycle_avg();
     void cycle_agc();
     void cycle_step();
     void cycle_span();
@@ -156,7 +165,8 @@ public:
     std::vector<std::pair<std::string, Key>> band_keys;        // in BANDS order
     std::vector<std::pair<Mode, Key>> mode_keys;
     std::map<std::string, GtkWidget *> sliders;
-    Key k_fil, k_agc, k_nb, k_nr, k_step, k_span, k_ab, k_aeqb, k_split, k_tune, k_tx;
+    Key k_fil, k_agc, k_nb, k_nr, k_step, k_span, k_ab, k_aeqb, k_split, k_tune, k_tx,
+        k_peak, k_avg;
 
     Key &band_key(const std::string &name);
     Key &mode_key(Mode m);
