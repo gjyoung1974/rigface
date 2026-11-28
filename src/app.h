@@ -22,6 +22,7 @@
 #include "dsp.h"
 #include "json.h"
 #include "radio.h"
+#include "rigctl.h"
 #include "widgets.h"
 
 namespace rigface {
@@ -31,6 +32,7 @@ struct Args {
     std::string demo;                      // --demo [hpsdr|qmx]; empty: no demo
     int rate = 0;                          // --rate
     std::string audio_sink;                // --audio-sink GST
+    std::optional<int> rigctld_port;       // --rigctld-port N; 0: off
 };
 
 /// What the QMX settings window edits; stored in the settings file as qmx_* keys.
@@ -95,7 +97,17 @@ public:
     /// connect_now, connect to the QMX whatever radio is in use.
     void apply_qmx_settings(const QmxSettings &s, bool connect_now = false);
     void show_qmx_settings();
-    GtkWidget *settings_win = nullptr;     // the QMX settings window while it is open
+    GtkWidget *settings_win = nullptr;     // a settings window while it is open
+
+    // ---- speaker and microphone (audio_sink / audio_source)
+    /// Store them and reopen the speaker and microphone with them.
+    void apply_audio_settings(const std::string &sink, const std::string &source);
+    void show_audio_settings();
+
+    // ---- rigctld emulation, for WSJT-X and the like
+    /// (Re)start the server as the settings say; text for the status line if it failed.
+    std::string start_rigctld();
+    std::unique_ptr<rigctl::Server> rigctld;
 
     // ---- state
     Json &vfo() { return cfg["vfo"][size_t(cfg["cur"].integer())]; }
@@ -118,7 +130,7 @@ public:
     std::atomic<bool> muted{false};
 
     dsp::Receiver rx;
-    std::unique_ptr<AudioOut> audio;
+    std::unique_ptr<AudioOut> audio;       // replaced only under audio_lock_
     std::unique_ptr<MicIn> mic;
 
     GtkWidget *win = nullptr;
@@ -138,6 +150,7 @@ public:
     Key &mode_key(Mode m);
 
 private:
+    friend struct PanelRig;
     Key key(const std::string &label, std::function<void()> cb, const char *cap = nullptr,
             std::initializer_list<const char *> classes = {});
     void build();
@@ -156,6 +169,7 @@ private:
     void on_close();
     void save_config();
     void stop_sim();
+    void open_audio();
 
     long ticks_ = 0;
     double conn_t_ = 0.0;
@@ -172,6 +186,8 @@ private:
     std::thread dsp_thread_;
 
     std::mutex radio_lock_;                // `radio`, for the microphone thread
+    std::mutex audio_lock_;                // `audio`, for the DSP thread
+    std::unique_ptr<rigctl::Rig> rig_link_;   // what rigctld clients operate
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);   // for idle callbacks
 };
 

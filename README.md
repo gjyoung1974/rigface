@@ -33,8 +33,35 @@ Thus far two radios are supported:
 Transmit drops automatically after three minutes or if the radio stops
 responding. Settings are saved to `~/.config/rigface/config.json` on
 exit; that file also holds a few things with no on-screen control:
-`iq_swap` (set true if the sidebands come out reversed), `mic_gain`,
-`audio_sink` and `audio_source` (GStreamer element descriptions).
+`iq_swap` (set true if the sidebands come out reversed), `mic_gain`, and
+the rig control port (below).
+
+**RADIO → Audio devices…** chooses the speaker and microphone from the
+devices PipeWire, PulseAudio or ALSA report (stored as GStreamer element
+descriptions in `audio_sink` / `audio_source`; one written there by hand
+shows up as "Custom" and is kept).
+
+## WSJT-X, JS8Call, fldigi and loggers
+
+The panel answers the Hamlib `rigctld` protocol on TCP port 4532 of this
+computer, so other programs can read and set frequency and mode and key the
+transmitter with no rig driver of their own. In WSJT-X / JS8Call choose the
+radio **Hamlib NET rigctl**, network server `127.0.0.1:4532`, PTT method
+**CAT**; in fldigi, Hamlib with the same radio; GridTracker and CQRLog talk
+to rigctld directly. Then send that program's audio to the device chosen as
+the microphone above, and take its receive audio from the speaker device
+(a loopback such as a PipeWire null sink works for both).
+
+Commands served: `f F m M t T v V s S`, `l STRENGTH`, `q` and the long forms
+(`\set_freq` …), extended (`+f`) replies, plus what Hamlib's NET rigctl asks
+on connecting (`\dump_state`, `\chk_vfo`, `\get_powerstat`,
+`\get_lock_mode`). Data modes (`PKTUSB`, `PKTLSB`) map to USB / LSB; split
+is not available. `T 1` in a voice mode transmits the microphone, in CW a
+carrier, just as the TRANSMIT key does.
+
+Config keys: `rigctld_port` (0 turns it off) and `rigctld_address`
+(`127.0.0.1`; `*` for every interface — there is no password, so only on a
+network you trust). `--rigctld-port PORT` overrides the port for one run.
 
 ## QRP Labs QMX
 
@@ -61,18 +88,20 @@ demodulates it here. What is different from an HPSDR radio:
 
 These are set in **RADIO → QMX settings…**: the serial port (automatic by
 default), whether to transmit this computer's microphone, microphone gain,
-I/Q swap, S-meter calibration and the audio routing. Changes are saved at
-once; changing the port or audio routing reconnects the radio.
+I/Q swap, S-meter calibration and the audio routing, which is a choice of
+the sound devices the system reports. Changes are saved at once; changing
+the port or audio routing reconnects the radio.
 
 The same things as config keys: `qmx_port` (empty = find the radio on USB),
 `qmx_iq_swap` (true if the scope is mirrored), `qmx_smeter_cal`
 (dBm at ADC full scale; the default is a guess), `qmx_audio_in` /
 `qmx_audio_out` (GStreamer elements replacing direct ALSA access to the QMX
-card, e.g. a `pulsesrc device=...` if the desktop sound server holds it).
+card, e.g. a `pipewiresrc target-object=...` if the desktop sound server
+holds it).
 
 If the desktop picks the QMX as its default sound device, receive audio would
-be played into the radio; choose your speakers and microphone in the system
-sound settings, or set `audio_sink` / `audio_source`.
+be played into the radio; choose your speakers and microphone in
+**RADIO → Audio devices…** (or the system sound settings).
 
 This backend has only been run against the simulator in `rigface/sim.py`, which
 was written from the QMX manuals — not yet against a real QMX.
@@ -82,7 +111,8 @@ was written from the QMX manuals — not yet against a real QMX.
     sudo apt install g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
     make                 # build/rigface and build/rigface-sim
     ./build/rigface --demo
-    make check           # smoke test against the simulator (needs a display)
+    make test            # rigctld protocol test (no display needed)
+    make check           # that, and a smoke test against the simulator (needs a display)
 
 `protocol.Radio` and `qmx.Radio` share one interface (described at the top of
 `protocol.Radio`), including what the radio can do — sample rates, modes,
@@ -93,7 +123,7 @@ to it. A third radio is another such class plus a line in `Panel.connect`.
 
 This is beta software, expect things to be broken!
 
-CW keying (paddle/straight key), split, noise reduction/blanker, and a real
+CW keying (paddle/straight key), split (also over rigctld), noise reduction/blanker, and a real
 power/SWR readout on HPSDR radios — there the meter shows the drive setting
 while transmitting. The S-meter calibration is a nominal constant per radio
 type (`smeter_cal`). On the QMX: its DIGI mode, RIT, and showing transmit

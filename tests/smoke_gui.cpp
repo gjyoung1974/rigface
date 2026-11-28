@@ -5,7 +5,14 @@
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "app.h"
 
@@ -28,6 +35,51 @@ void key(Panel &p, const char *name)
 }
 
 int64_t vfo_freq(Panel &p) { return p.vfo()["freq"].integer(); }
+
+int free_tcp_port()
+{
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof a;
+    int port = 0;
+    if (s >= 0 && bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0
+        && getsockname(s, reinterpret_cast<sockaddr *>(&a), &len) == 0)
+        port = ntohs(a.sin_port);
+    if (s >= 0)
+        close(s);
+    return port;
+}
+
+int rigctld_port = 0;
+
+/// A rigctld client in its own thread (the server runs in the GTK main loop):
+/// send everything, then collect replies until the server closes the connection.
+struct RigClient {
+    std::string reply;
+    std::thread thread;
+
+    void run(const std::string &send)
+    {
+        thread = std::thread([this, send] {
+            int s = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(uint16_t(rigctld_port));
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (::connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0
+                && write(s, send.data(), send.size()) == ssize_t(send.size())) {
+                char buf[4096];
+                pollfd p{s, POLLIN, 0};
+                ssize_t n;
+                while (poll(&p, 1, 2000) > 0 && (n = read(s, buf, sizeof buf)) > 0)
+                    reply.append(buf, size_t(n));
+            }
+            close(s);
+        });
+    }
+} rig_client;
 
 struct Step {
     int wait_ms;                           // before running this step
@@ -124,6 +176,31 @@ const std::vector<Step> STEPS = {
          check("still streaming with the window open", p.radio && p.radio->streaming);
          gtk_window_destroy(GTK_WINDOW(p.settings_win));
          check("QMX settings window closes", p.settings_win == nullptr);
+         check("rigctld listening", p.rigctld && p.rigctld->running());
+         // what WSJT-X does through Hamlib: tune, set the mode, key and unkey
+         rig_client.run("\\chk_vfo\nF 14074000.000000\nM CW 0\nT 1\nt\nf\nm\nT 0\nq\n");
+     }},
+    {1500, [](Panel &p) {
+         rig_client.thread.join();
+         const std::string want = "0\nRPRT 0\nRPRT 0\nRPRT 0\n1\n14074000\nCW\n500\nRPRT 0\nRPRT 0\n";
+         check("rigctld over TCP", rig_client.reply == want);
+         if (rig_client.reply != want)
+             std::printf("     got: \"%s\"\n", rig_client.reply.c_str());
+         check("rigctld tuned the panel",
+               vfo_freq(p) == 14'074'000 && p.vfo_mode() == Mode::CW && p.radio->rx_freq == 14'074'000);
+         check("rigctld PTT released", !p.tx_on && !p.radio->mox);
+         check("rigctld client gone", p.rigctld->clients() == 0);
+
+         p.apply_audio_settings("fakesink", "audiotestsrc is-live=true");
+         check("audio settings stored", p.cfg["audio_sink"].str() == "fakesink"
+                                            && p.cfg["audio_source"].str() == "audiotestsrc is-live=true");
+         check("speaker reopened", p.audio != nullptr);
+         p.show_audio_settings();
+         check("audio settings window opens", p.settings_win != nullptr);
+     }},
+    {800, [](Panel &p) {
+         check("still streaming after the audio change", p.radio && p.radio->streaming);
+         gtk_window_destroy(GTK_WINDOW(p.settings_win));
          gtk_window_close(GTK_WINDOW(p.win));
      }},
 };
@@ -149,6 +226,7 @@ void activate(GtkApplication *app, gpointer data)
     args.demo = "hpsdr";
     args.rate = 192000;
     args.audio_sink = "fakesink";
+    args.rigctld_port = rigctld_port = free_tcp_port();
     r->panel = std::make_unique<Panel>(app, args);
     gtk_window_present(GTK_WINDOW(r->panel->win));
     g_timeout_add(guint(STEPS[0].wait_ms), advance, r);

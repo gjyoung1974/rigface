@@ -74,7 +74,133 @@ void on_new_sample(GstElement *pipe, GCallback handler, gpointer self)
     gst_object_unref(sink);
 }
 
+/// The properties a device's element was given, as `factory prop=value …`:
+/// whatever differs from a fresh element of the same kind.
+std::string describe(GstElement *el)
+{
+    GstElementFactory *f = gst_element_get_factory(el);
+    if (!f)
+        return "";
+    GstElement *plain = gst_element_factory_create(f, nullptr);
+    std::string out = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f));
+    guint n = 0;
+    GParamSpec **specs = g_object_class_list_properties(G_OBJECT_GET_CLASS(el), &n);
+    for (guint i = 0; plain && i < n; ++i) {
+        const GParamSpec *p = specs[i];
+        const GType t = G_TYPE_FUNDAMENTAL(p->value_type);
+        if ((p->flags & G_PARAM_READWRITE) != G_PARAM_READWRITE || (p->flags & G_PARAM_CONSTRUCT_ONLY)
+            || std::string(p->name) == "name" || std::string(p->name) == "parent")
+            continue;
+        if (t != G_TYPE_STRING && t != G_TYPE_BOOLEAN && t != G_TYPE_INT && t != G_TYPE_UINT
+            && t != G_TYPE_INT64 && t != G_TYPE_UINT64 && t != G_TYPE_ENUM && t != G_TYPE_DOUBLE)
+            continue;
+        GValue a = G_VALUE_INIT, b = G_VALUE_INIT;
+        g_value_init(&a, p->value_type);
+        g_value_init(&b, p->value_type);
+        g_object_get_property(G_OBJECT(el), p->name, &a);
+        g_object_get_property(G_OBJECT(plain), p->name, &b);
+        const bool same = t == G_TYPE_STRING
+                              ? g_strcmp0(g_value_get_string(&a), g_value_get_string(&b)) == 0
+                              : gst_value_compare(&a, &b) == GST_VALUE_EQUAL;
+        if (!same && !(t == G_TYPE_STRING && !g_value_get_string(&a))) {
+            if (gchar *v = gst_value_serialize(&a)) {
+                out += std::string(" ") + p->name + "=" + v;
+                g_free(v);
+            }
+        }
+        g_value_unset(&a);
+        g_value_unset(&b);
+    }
+    g_free(specs);
+    if (plain)
+        gst_object_unref(plain);
+    if (out.rfind("pulsesink", 0) == 0)    // as default_sink(): keep latency down
+        out += " buffer-time=80000 latency-time=20000";
+    return out;
+}
+
+std::string quote(const std::string &text)
+{
+    GValue v = G_VALUE_INIT;
+    g_value_init(&v, G_TYPE_STRING);
+    g_value_set_string(&v, text.c_str());
+    gchar *s = gst_value_serialize(&v);
+    std::string out = s ? s : text;
+    g_free(s);
+    g_value_unset(&v);
+    return out;
+}
+
+const char *api_of(const std::string &element)
+{
+    if (element.rfind("pipewire", 0) == 0)
+        return "PipeWire";
+    if (element.rfind("pulse", 0) == 0)
+        return "PulseAudio";
+    if (element.rfind("alsa", 0) == 0)
+        return "ALSA";
+    return nullptr;
+}
+
 }  // namespace
+
+// ---- devices -----------------------------------------------------------------
+
+std::vector<AudioDevice> audio_devices(bool sources)
+{
+    init();
+    GstDeviceMonitor *mon = gst_device_monitor_new();
+    gst_device_monitor_add_filter(mon, sources ? "Audio/Source" : "Audio/Sink", nullptr);
+    // Started, every provider lists what it has; unstarted probing is patchy.
+    const bool started = gst_device_monitor_start(mon);
+    GList *devices = gst_device_monitor_get_devices(mon);
+    std::vector<AudioDevice> out;
+    std::vector<const char *> apis;
+    for (GList *l = devices; l; l = l->next) {
+        GstDevice *dev = GST_DEVICE(l->data);
+        bool is_default = false, monitor = false;
+        std::string node;
+        if (GstStructure *props = gst_device_get_properties(dev)) {
+            gboolean b = FALSE;
+            is_default = gst_structure_get_boolean(props, "is-default", &b) && b;
+            const char *cls = gst_structure_get_string(props, "device.class");
+            monitor = cls && std::string(cls) == "monitor";     // what a sink plays: not a mic
+            if (const char *nn = gst_structure_get_string(props, "node.name"))
+                node = nn;
+            gst_structure_free(props);
+        }
+        GstElement *el = monitor ? nullptr : gst_device_create_element(dev, nullptr);
+        if (el) {
+            gst_object_ref_sink(el);
+            std::string element = describe(el);
+            gst_object_unref(el);
+            // PipeWire names the device by a serial number that changes when it is
+            // plugged in again; its node name does not.
+            if (element.rfind("pipewire", 0) == 0 && !node.empty())
+                element = element.substr(0, element.find(' ')) + " target-object=" + quote(node);
+            gchar *name = gst_device_get_display_name(dev);
+            const bool dup = std::any_of(out.begin(), out.end(),
+                                         [&](const AudioDevice &d) { return d.element == element; });
+            if (!element.empty() && !dup) {
+                out.push_back({std::string(name ? name : element) + (is_default ? " (default)" : ""),
+                               element});
+                const char *api = api_of(element);
+                if (api && std::find(apis.begin(), apis.end(), api) == apis.end())
+                    apis.push_back(api);
+            }
+            g_free(name);
+        }
+    }
+    g_list_free_full(devices, gst_object_unref);
+    if (started)
+        gst_device_monitor_stop(mon);
+    gst_object_unref(mon);
+    if (apis.size() > 1)                   // the same card can appear through each of them
+        for (AudioDevice &d : out)
+            if (const char *api = api_of(d.element))
+                d.name += std::string("  ·  ") + api;
+    return out;
+}
 
 // ---- AudioOut ----------------------------------------------------------------
 

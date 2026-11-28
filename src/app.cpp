@@ -74,7 +74,7 @@ const char *const DEFAULTS = R"({
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
- "qmx_port": ""
+ "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1"
 })";
 
 std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
@@ -348,26 +348,86 @@ std::string fmt_width(double lo, double hi)
     return w >= 1000 ? fmt("%gk", w / 1000.0) : fmt("%d", int(w));
 }
 
+// ---- what rigctld clients operate ------------------------------------------------------
+
+/// The panel as rigctld clients see it: the same controls as the front panel's.
+struct PanelRig : rigctl::Rig {
+    Panel &p;
+    explicit PanelRig(Panel &panel) : p(panel) {}
+
+    int64_t freq() override { return p.vfo()["freq"].integer(); }
+    void set_freq(int64_t hz) override { p.set_freq(double(hz)); }
+    Mode mode() override { return p.vfo_mode(); }
+    int passband() override
+    {
+        const auto [lo, hi] = p.passband();
+        return int(hi - lo);
+    }
+    bool set_mode(Mode m, int width) override
+    {
+        if (!p.caps().has_mode(m))
+            return false;
+        if (width > 0) {                   // the filter nearest that width
+            const Passband *f = filters(m);
+            int best = 0;
+            for (int i = 1; i < 3; ++i)
+                if (std::abs(f[i].hi - f[i].lo - width) < std::abs(f[best].hi - f[best].lo - width))
+                    best = i;
+            p.cfg["fil"][mode_name(m)] = best;
+        } else if (width == 0) {
+            p.cfg["fil"][mode_name(m)] = (m == Mode::AM || m == Mode::FM) ? 0 : 1;
+        }
+        p.set_mode(m);
+        return true;
+    }
+    bool ptt() override { return p.tx_on; }
+    bool set_ptt(bool on) override
+    {
+        p.set_tx(on);
+        return p.tx_on == on;
+    }
+    int vfo() override { return int(p.cfg["cur"].integer()); }
+    void set_vfo(int v) override
+    {
+        if (v != vfo())
+            p.swap_vfo();
+    }
+    double strength() override { return p.meter->dbm + 73.0; }    // S9 is -73 dBm
+    Caps caps() override { return p.caps(); }
+};
+
+std::string Panel::start_rigctld()
+{
+    rigctld->stop();
+    const int port = args.rigctld_port ? *args.rigctld_port : int(cfg["rigctld_port"].integer(4532));
+    if (port <= 0 || port > 65535)
+        return "";
+    const std::string addr = cfg["rigctld_address"].str("127.0.0.1");
+    try {
+        rigctld->start(addr, port);
+    } catch (const std::exception &e) {
+        return fmt("rigctld on %s port %d: %s", addr.c_str(), port, e.what());
+    }
+    return "";
+}
+
 // ---- construction -------------------------------------------------------------------
 
 Panel::Panel(GtkApplication *app_, const Args &args_) : app(app_), args(args_), cfg(load_config())
 {
     if (args.rate)
         cfg["rate"] = args.rate;
-    try {
-        audio = std::make_unique<AudioOut>(!args.audio_sink.empty() ? args.audio_sink
-                                                                    : cfg["audio_sink"].str());
-    } catch (const AudioError &e) {
-        std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
-    }
-    mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); },
-                                  cfg["audio_source"].str());
+    open_audio();
     dsp_thread_ = std::thread(&Panel::dsp_loop, this);
 
     build();
     apply_caps();
     tick_id_ = g_timeout_add(
         33, +[](gpointer p) -> gboolean { return static_cast<Panel *>(p)->tick(); }, this);
+    rig_link_ = std::make_unique<PanelRig>(*this);
+    rigctld = std::make_unique<rigctl::Server>(*rig_link_);
+    if (const std::string err = start_rigctld(); !err.empty())
+        std::fprintf(stderr, "%s\n", err.c_str());
 
     const std::string saved = cfg["radio"].str();
     if (!args.demo.empty())
@@ -624,6 +684,7 @@ GtkWidget *Panel::build_conn_menu()
         {"Demo (simulated band)", [this] { start_demo(); }},
         {"Demo (simulated QMX)", [this] { start_demo("qmx"); }},
         {"Disconnect", [this] { disconnect(); }},
+        {"Audio devices…", [this] { show_audio_settings(); }},
         {"QMX settings…", [this] { show_qmx_settings(); }},
     };
     for (const auto &[label, fn] : items) {
@@ -1172,75 +1233,110 @@ void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
 
 namespace {
 
-struct SettingsForm {
-    Panel *panel;
-    GtkWidget *win, *port, *usb_tx, *iq_swap, *cal, *mic, *audio_in, *audio_out;
-    std::vector<std::string> ports;        // what each line of the port list stands for
+/// A drop-down of sound devices: the default first, then what GstDeviceMonitor
+/// finds, then the saved setting if it is none of those (a hand-written element).
+struct DeviceChoice {
+    GtkWidget *widget = nullptr;
+    std::vector<std::string> elements;     // what each line stands for
 
-    QmxSettings read() const
+    DeviceChoice(const std::vector<AudioDevice> &devices, const std::string &current,
+                 const char *default_label)
     {
-        QmxSettings s;
-        const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(port));
-        s.port = at < ports.size() ? ports[at] : "";
-        s.usb_tx_audio = gtk_switch_get_active(GTK_SWITCH(usb_tx));
-        s.iq_swap = gtk_switch_get_active(GTK_SWITCH(iq_swap));
-        s.smeter_cal = gtk_spin_button_get_value(GTK_SPIN_BUTTON(cal));
-        s.mic_gain = gtk_spin_button_get_value(GTK_SPIN_BUTTON(mic));
-        s.audio_in = trim(gtk_editable_get_text(GTK_EDITABLE(audio_in)));
-        s.audio_out = trim(gtk_editable_get_text(GTK_EDITABLE(audio_out)));
-        return s;
+        std::vector<std::string> names = {default_label};
+        elements = {""};
+        guint selected = 0;
+        for (const AudioDevice &d : devices) {
+            if (d.element == current)
+                selected = guint(elements.size());
+            names.push_back(d.name);
+            elements.push_back(d.element);
+        }
+        if (!current.empty() && !selected) {
+            selected = guint(elements.size());
+            names.push_back("Custom: " + current);
+            elements.push_back(current);
+        }
+        std::vector<const char *> strings;
+        for (const std::string &n : names)
+            strings.push_back(n.c_str());
+        strings.push_back(nullptr);
+        widget = gtk_drop_down_new_from_strings(strings.data());
+        // long device names are cut short rather than make the window as wide as they are
+        GtkListItemFactory *f = gtk_signal_list_item_factory_new();
+        g_signal_connect(f, "setup", G_CALLBACK(+[](GtkListItemFactory *, GtkListItem *item) {
+                             GtkWidget *l = gtk_label_new(nullptr);
+                             gtk_label_set_xalign(GTK_LABEL(l), 0.0f);
+                             gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_MIDDLE);
+                             gtk_label_set_max_width_chars(GTK_LABEL(l), 44);
+                             gtk_list_item_set_child(item, l);
+                         }),
+                         nullptr);
+        g_signal_connect(f, "bind", G_CALLBACK(+[](GtkListItemFactory *, GtkListItem *item) {
+                             const char *text =
+                                 gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
+                             gtk_label_set_label(GTK_LABEL(gtk_list_item_get_child(item)), text);
+                             gtk_widget_set_tooltip_text(gtk_list_item_get_child(item), text);
+                         }),
+                         nullptr);
+        gtk_drop_down_set_factory(GTK_DROP_DOWN(widget), f);
+        g_object_unref(f);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(widget), selected);
+    }
+
+    std::string get() const
+    {
+        const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(widget));
+        return at < elements.size() ? elements[at] : "";
     }
 };
 
-gboolean settings_key(GtkEventControllerKey *, guint keyval, guint, GdkModifierType, gpointer win)
-{
-    if (keyval != GDK_KEY_Escape)
-        return FALSE;
-    gtk_window_destroy(GTK_WINDOW(win));
-    return TRUE;
-}
-
-void settings_closed(GtkWidget *, gpointer panel)
-{
-    static_cast<Panel *>(panel)->settings_win = nullptr;
-}
-
-}  // namespace
-
-void Panel::show_qmx_settings()
-{
-    if (settings_win) {
-        gtk_window_present(GTK_WINDOW(settings_win));
-        return;
-    }
-    const QmxSettings now = qmx_settings();
-    auto form = std::make_shared<SettingsForm>();
-    form->panel = this;
-
-    GtkWidget *dlg = form->win = settings_win = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(dlg), "QMX settings");
-    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(win));
-    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
-    gtk_widget_add_css_class(dlg, "rb");
-    gtk_widget_add_css_class(dlg, "settings");
-    g_signal_connect(dlg, "destroy", G_CALLBACK(settings_closed), this);
-    GtkEventController *keys = gtk_event_controller_key_new();
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(settings_key), dlg);
-    gtk_widget_add_controller(dlg, keys);
-
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
-    gtk_widget_set_margin_top(box, 18);
-    gtk_widget_set_margin_bottom(box, 18);
-    gtk_widget_set_margin_start(box, 20);
-    gtk_widget_set_margin_end(box, 20);
-    gtk_window_set_child(GTK_WINDOW(dlg), box);
-    GtkWidget *grid = gtk_grid_new();
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
-    gtk_box_append(GTK_BOX(box), grid);
+/// A modal settings window: captions and controls in a grid, buttons below.
+struct Dialog {
+    GtkWidget *win, *box, *grid, *buttons;
     int line = 0;
-    auto add = [&](const char *caption, GtkWidget *control, const char *hint) {
+
+    Dialog(Panel *panel, const char *title)
+    {
+        win = panel->settings_win = gtk_window_new();
+        gtk_window_set_title(GTK_WINDOW(win), title);
+        gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(panel->win));
+        gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+        gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+        gtk_widget_add_css_class(win, "rb");
+        gtk_widget_add_css_class(win, "settings");
+        g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer p) {
+                             static_cast<Panel *>(p)->settings_win = nullptr;
+                         }),
+                         panel);
+        GtkEventController *keys = gtk_event_controller_key_new();
+        g_signal_connect(keys, "key-pressed",
+                         G_CALLBACK(+[](GtkEventControllerKey *, guint keyval, guint, GdkModifierType,
+                                        gpointer w) -> gboolean {
+                             if (keyval != GDK_KEY_Escape)
+                                 return FALSE;
+                             gtk_window_destroy(GTK_WINDOW(w));
+                             return TRUE;
+                         }),
+                         win);
+        gtk_widget_add_controller(win, keys);
+
+        box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+        gtk_widget_set_margin_top(box, 18);
+        gtk_widget_set_margin_bottom(box, 18);
+        gtk_widget_set_margin_start(box, 20);
+        gtk_widget_set_margin_end(box, 20);
+        gtk_window_set_child(GTK_WINDOW(win), box);
+        grid = gtk_grid_new();
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
+        gtk_box_append(GTK_BOX(box), grid);
+        buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+        gtk_box_append(GTK_BOX(box), buttons);
+    }
+
+    void add(const char *caption, GtkWidget *control, const char *hint)
+    {
         gtk_grid_attach(GTK_GRID(grid), new_label(caption, "setcap", 0.0f), 0, line, 1, 1);
         gtk_widget_set_halign(control, GTK_IS_SWITCH(control) ? GTK_ALIGN_START : GTK_ALIGN_FILL);
         gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
@@ -1254,7 +1350,53 @@ void Panel::show_qmx_settings()
             gtk_widget_set_margin_bottom(h, 6);
             gtk_grid_attach(GTK_GRID(grid), h, 1, line++, 1, 1);
         }
-    };
+    }
+
+    void button(const char *label, bool primary, Fn fn)
+    {
+        GtkWidget *b = gtk_button_new_with_label(label);
+        gtk_widget_add_css_class(b, "key");
+        if (primary)
+            gtk_widget_add_css_class(b, "on");
+        on_signal(b, "clicked", std::move(fn));
+        gtk_box_append(GTK_BOX(buttons), b);
+    }
+};
+
+struct SettingsForm {
+    Panel *panel;
+    GtkWidget *win, *port, *usb_tx, *iq_swap, *cal, *mic;
+    std::vector<std::string> ports;        // what each line of the port list stands for
+    std::optional<DeviceChoice> audio_in, audio_out;
+
+    QmxSettings read() const
+    {
+        QmxSettings s;
+        const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(port));
+        s.port = at < ports.size() ? ports[at] : "";
+        s.usb_tx_audio = gtk_switch_get_active(GTK_SWITCH(usb_tx));
+        s.iq_swap = gtk_switch_get_active(GTK_SWITCH(iq_swap));
+        s.smeter_cal = gtk_spin_button_get_value(GTK_SPIN_BUTTON(cal));
+        s.mic_gain = gtk_spin_button_get_value(GTK_SPIN_BUTTON(mic));
+        s.audio_in = audio_in->get();
+        s.audio_out = audio_out->get();
+        return s;
+    }
+};
+
+}  // namespace
+
+void Panel::show_qmx_settings()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    const QmxSettings now = qmx_settings();
+    auto form = std::make_shared<SettingsForm>();
+    form->panel = this;
+    Dialog d(this, "QMX settings");
+    form->win = d.win;
 
     // Serial port: what is plugged in now, plus the saved choice if it is not.
     std::vector<std::string> names = {"Automatic"};
@@ -1278,49 +1420,34 @@ void Panel::show_qmx_settings()
     strings.push_back(nullptr);
     form->port = gtk_drop_down_new_from_strings(strings.data());
     gtk_drop_down_set_selected(GTK_DROP_DOWN(form->port), selected);
-    add("Serial port", form->port,
-        form->ports.size() > 1 ? nullptr : "No QMX is plugged in at the moment.");
+    d.add("Serial port", form->port,
+          form->ports.size() > 1 ? nullptr : "No QMX is plugged in at the moment.");
 
     form->usb_tx = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(form->usb_tx), now.usb_tx_audio);
-    add("Transmit computer audio", form->usb_tx,
-        "On: voice comes from this computer's microphone over USB. "
-        "Off: the radio uses its own microphone setting.");
+    d.add("Transmit computer audio", form->usb_tx,
+          "On: voice comes from this computer's microphone over USB. "
+          "Off: the radio uses its own microphone setting.");
 
     form->mic = gtk_spin_button_new_with_range(0.5, 20.0, 0.5);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->mic), now.mic_gain);
-    add("Microphone gain", form->mic, nullptr);
+    d.add("Microphone gain", form->mic, nullptr);
 
     form->iq_swap = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(form->iq_swap), now.iq_swap);
-    add("Swap I and Q", form->iq_swap, "Turn on if the scope is mirrored.");
+    d.add("Swap I and Q", form->iq_swap, "Turn on if the scope is mirrored.");
 
     form->cal = gtk_spin_button_new_with_range(-80.0, 20.0, 1.0);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->cal), now.smeter_cal);
-    add("S-meter calibration", form->cal, "Signal level in dBm that reads full scale.");
+    d.add("S-meter calibration", form->cal, "Signal level in dBm that reads full scale.");
 
-    form->audio_in = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(form->audio_in), "QMX sound card");
-    gtk_editable_set_text(GTK_EDITABLE(form->audio_in), now.audio_in.c_str());
-    add("I/Q audio source", form->audio_in, nullptr);
-    form->audio_out = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(form->audio_out), "QMX sound card");
-    gtk_editable_set_text(GTK_EDITABLE(form->audio_out), now.audio_out.c_str());
-    add("Transmit audio sink", form->audio_out,
-        "GStreamer elements, for when the desktop sound server holds the QMX card, "
-        "e.g. pulsesrc device=…  Leave empty to use the card directly.");
+    form->audio_in.emplace(audio_devices(true), now.audio_in, "QMX sound card, directly");
+    d.add("I/Q audio source", form->audio_in->widget, nullptr);
+    form->audio_out.emplace(audio_devices(false), now.audio_out, "QMX sound card, directly");
+    d.add("Transmit audio sink", form->audio_out->widget,
+          "If the desktop sound server (PipeWire, PulseAudio) holds the QMX card, "
+          "choose the QMX here as that server's device.");
 
-    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
-    gtk_box_append(GTK_BOX(box), buttons);
-    auto button = [&](const char *label, bool primary, Fn fn) {
-        GtkWidget *b = gtk_button_new_with_label(label);
-        gtk_widget_add_css_class(b, "key");
-        if (primary)
-            gtk_widget_add_css_class(b, "on");
-        on_signal(b, "clicked", std::move(fn));
-        gtk_box_append(GTK_BOX(buttons), b);
-    };
     // Read the form before the window goes, apply after: applying may reconnect.
     auto finish = [form](bool connect_now) {
         const QmxSettings s = form->read();
@@ -1328,10 +1455,80 @@ void Panel::show_qmx_settings()
         gtk_window_destroy(GTK_WINDOW(form->win));
         panel->apply_qmx_settings(s, connect_now);
     };
-    button("Cancel", false, [form] { gtk_window_destroy(GTK_WINDOW(form->win)); });
-    button("Save", false, [finish] { finish(false); });
-    button("Save and connect", true, [finish] { finish(true); });
-    gtk_window_present(GTK_WINDOW(dlg));
+    d.button("Cancel", false, [form] { gtk_window_destroy(GTK_WINDOW(form->win)); });
+    d.button("Save", false, [finish] { finish(false); });
+    d.button("Save and connect", true, [finish] { finish(true); });
+    gtk_window_present(GTK_WINDOW(d.win));
+}
+
+// ---- speaker and microphone -------------------------------------------------------------
+
+void Panel::open_audio()
+{
+    std::unique_ptr<AudioOut> out;
+    try {
+        out = std::make_unique<AudioOut>(!args.audio_sink.empty() ? args.audio_sink
+                                                                  : cfg["audio_sink"].str());
+    } catch (const AudioError &e) {
+        std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
+    }
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        audio.swap(out);
+    }
+    out.reset();                           // the old one, outside the lock
+    if (mic)
+        mic->stop();
+    mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); },
+                                  cfg["audio_source"].str());
+}
+
+void Panel::apply_audio_settings(const std::string &sink, const std::string &source)
+{
+    if (sink == cfg["audio_sink"].str() && source == cfg["audio_source"].str()
+        && args.audio_sink.empty())
+        return;
+    cfg["audio_sink"] = sink;
+    cfg["audio_source"] = source;
+    args.audio_sink.clear();               // chosen here: the command line no longer applies
+    save_config();
+    set_tx(false);                         // the microphone is about to be replaced
+    open_audio();
+}
+
+void Panel::show_audio_settings()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    Dialog d(this, "Audio devices");
+    const std::string sink = !args.audio_sink.empty() ? args.audio_sink : cfg["audio_sink"].str();
+    auto out = std::make_shared<DeviceChoice>(audio_devices(false), sink, "System default");
+    d.add("Speaker", out->widget, "Where received audio is played.");
+    auto in = std::make_shared<DeviceChoice>(audio_devices(true), cfg["audio_source"].str(),
+                                             "System default");
+    d.add("Microphone", in->widget,
+          "What is transmitted in the voice modes; for WSJT-X and the like, "
+          "the device that program plays into.");
+    const std::string where = rigctld && rigctld->running()
+                                  ? fmt("Hamlib NET rigctl on %s port %d",
+                                        cfg["rigctld_address"].str("127.0.0.1").c_str(),
+                                        args.rigctld_port ? *args.rigctld_port
+                                                          : int(cfg["rigctld_port"].integer(4532)))
+                                  : std::string("off (rigctld_port in the settings file)");
+    GtkWidget *cat = new_label(where.c_str(), "hint", 0.0f);
+    gtk_label_set_selectable(GTK_LABEL(cat), TRUE);
+    d.add("Rig control", cat,
+          "For WSJT-X, JS8Call, fldigi and loggers: frequency, mode and PTT.");
+    GtkWidget *win_ = d.win;
+    d.button("Cancel", false, [win_] { gtk_window_destroy(GTK_WINDOW(win_)); });
+    d.button("Save", true, [this, win_, in, out] {
+        const std::string sink_ = out->get(), source = in->get();
+        gtk_window_destroy(GTK_WINDOW(win_));
+        apply_audio_settings(sink_, source);
+    });
+    gtk_window_present(GTK_WINDOW(d.win));
 }
 
 // ---- streaming -------------------------------------------------------------------------
@@ -1360,6 +1557,7 @@ void Panel::dsp_loop()
             q_.pop_front();
         }
         const std::vector<float> out = rx.process(item.first, std::move(item.second));
+        std::lock_guard<std::mutex> g(audio_lock_);
         if (audio && !muted && !out.empty())
             audio->write(out.data(), out.size());
     }
@@ -1437,6 +1635,7 @@ void Panel::on_close()
     if (closed_)
         return;
     closed_ = true;
+    rigctld->stop();
     if (settings_win)
         gtk_window_destroy(GTK_WINDOW(settings_win));
     disconnect();
@@ -1445,8 +1644,11 @@ void Panel::on_close()
         g_source_remove(tick_id_);
     tick_id_ = 0;
     mic->stop();
-    if (audio)
-        audio->close();
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        if (audio)
+            audio->close();
+    }
     save_config();
 }
 
@@ -1471,6 +1673,7 @@ static void usage(FILE *to)
     std::fputs(
         "usage: rigface [-h] [--radio ADDR] [--demo [{hpsdr,qmx}]]\n"
         "               [--rate {48000,96000,192000,384000}] [--audio-sink GST]\n"
+        "               [--rigctld-port PORT]\n"
         "\n"
         "GTK front panel for the Radioberry and other HPSDR Protocol-1 radios, and the\n"
         "QRP Labs QMX\n"
@@ -1482,7 +1685,10 @@ static void usage(FILE *to)
         "  --demo [{hpsdr,qmx}]\n"
         "                    run against a built-in simulated band (optionally as a QMX)\n"
         "  --rate RATE       sample rate / scope span\n"
-        "  --audio-sink GST  GStreamer sink, e.g. 'alsasink device=hw:1'\n",
+        "  --audio-sink GST  GStreamer sink, e.g. 'alsasink device=hw:1'\n"
+        "  --rigctld-port PORT\n"
+        "                    serve the Hamlib rigctld protocol on this TCP port\n"
+        "                    (default 4532; 0 turns it off)\n",
         to);
 }
 
@@ -1530,6 +1736,14 @@ int run_app(int argc, char **argv)
             if (!need())
                 return fail("--audio-sink needs a GStreamer element");
             args.audio_sink = *value;
+        } else if (a == "--rigctld-port") {
+            if (!need())
+                return fail("--rigctld-port needs a port number");
+            char *end = nullptr;
+            const long port = std::strtol(value->c_str(), &end, 10);
+            if (value->empty() || *end || port < 0 || port > 65535)
+                return fail("--rigctld-port must be 0..65535");
+            args.rigctld_port = int(port);
         } else {
             return fail("unknown argument " + a);
         }

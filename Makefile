@@ -3,7 +3,8 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make check      build and run the front panel's smoke test (needs a display)
+#   make test       the rigctld protocol test; no display or packages needed
+#   make check      that, then the front panel's smoke test (needs a display)
 #   make clean
 #
 # Packages needed for the front panel (Debian / Ubuntu / Raspberry Pi OS):
@@ -71,7 +72,14 @@ $(BUILD)/smoke_gui: $(BUILD)/smoke_gui.o $(filter-out $(BUILD)/main.o,$(GUI_OBJ)
 $(BUILD)/smoke_gui.o: tests/smoke_gui.cpp | $(BUILD) $(BUILD)/style_css.h
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) -pthread -MMD -MP -c -o $@ $<
 
-check: $(BUILD)/smoke_gui
+# The rigctld protocol alone: no GTK, GStreamer or display.
+$(BUILD)/test_rigctl: tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rigctl.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp
+
+test: $(BUILD)/test_rigctl
+	$(BUILD)/test_rigctl
+
+check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui
 
 $(BUILD):
@@ -80,5 +88,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui check clean
+.PHONY: all sim gui test check clean
 -include $(wildcard $(BUILD)/*.d)
