@@ -334,7 +334,7 @@ std::vector<uint8_t> pack24(const std::vector<cfloat> &x)
 
 // ---- HPSDR Protocol 1 ----------------------------------------------------------
 
-int serve(int port, const std::string &host, bool verbose, int parent)
+int serve(int port, const std::string &host, bool verbose, int parent, const std::atomic<bool> *stop)
 {
     const int sock = socket(AF_INET, SOCK_DGRAM, 0);
     int one = 1;
@@ -371,7 +371,7 @@ int serve(int port, const std::string &host, bool verbose, int parent)
 
     for (;;) {
         double now = now_s();
-        const double wait = running ? std::max(0.0, next_t - now) : 1.0;
+        const double wait = running ? std::max(0.0, next_t - now) : stop ? 0.1 : 1.0;
         pollfd pfd = {sock, POLLIN, 0};
         if (poll(&pfd, 1, int(std::ceil(wait * 1000))) > 0) {
             for (;;) {
@@ -439,6 +439,10 @@ int serve(int port, const std::string &host, bool verbose, int parent)
         now = now_s();
         if (parent && getppid() != parent)
             return 0;                      // the GUI that started us is gone
+        if (stop && *stop) {
+            close(sock);
+            return 0;
+        }
         if (!running)
             continue;
         if (now - last_ep2 > 2.0) {        // client went away

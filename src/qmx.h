@@ -61,6 +61,11 @@ std::vector<Port> find();
 /// A serial port named by the user, with the sound card of its USB device.
 Port port_at(const std::string &tty);
 
+/// Open a port's CAT line: a descriptor to read, write and select() on, not
+/// blocking. Throws IoError. A serial port's device node on the desktop
+/// (qmx_serial.cpp); the iPad app has its own, behind its USB driver.
+int open_serial(const std::string &tty);
+
 Caps caps();
 
 }  // namespace qmx
