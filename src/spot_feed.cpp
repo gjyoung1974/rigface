@@ -90,6 +90,18 @@ std::optional<std::string> https_get(const char *host, const char *path, GCancel
     GSocketClient *client = g_socket_client_new();
     g_socket_client_set_tls(client, TRUE);
     g_socket_client_set_timeout(client, 20);
+    // A packaged program (Rigface.app) carries its own certificate authorities,
+    // since the TLS library's built-in path is that of the machine it was built on.
+    if (const char *ca = g_getenv("RIGFACE_CA_FILE"))
+        if (GTlsDatabase *db = g_tls_file_database_new(ca, nullptr))
+            g_signal_connect_data(
+                client, "event",
+                G_CALLBACK(+[](GSocketClient *, GSocketClientEvent event, GSocketConnectable *,
+                               GIOStream *io, gpointer db) {
+                    if (event == G_SOCKET_CLIENT_TLS_HANDSHAKING)
+                        g_tls_connection_set_database(G_TLS_CONNECTION(io), G_TLS_DATABASE(db));
+                }),
+                db, +[](gpointer db, GClosure *) { g_object_unref(db); }, GConnectFlags(0));
     GError *err = nullptr;
     GSocketConnection *conn = g_socket_client_connect_to_host(client, host, 443, c, &err);
     g_object_unref(client);

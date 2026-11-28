@@ -6,16 +6,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <termios.h>
 #include <unistd.h>
-
-namespace fs = std::filesystem;
 
 namespace rigface {
 
@@ -71,45 +67,6 @@ std::optional<long long> to_int(const std::optional<std::string> &text)
     return std::stoll(s);
 }
 
-std::string read_file(const fs::path &path)
-{
-    std::ifstream f(path);
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return strip(text);
-}
-
-/// sysfs directory of the USB device behind /dev/ttyACMn, or empty.
-fs::path usb_device(const std::string &tty)
-{
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(tty, ec);
-    if (ec)
-        real = tty;
-    fs::path node = fs::path("/sys/class/tty") / real.filename() / "device";
-    if (!fs::exists(node, ec))
-        return {};
-    fs::path dev = fs::canonical(node, ec);
-    return ec ? fs::path() : dev.parent_path();
-}
-
-/// ALSA card number of the sound card on the same USB device, or -1.
-int card_of(const fs::path &usb)
-{
-    std::vector<fs::path> cards;
-    std::error_code ec;
-    for (const auto &iface : fs::directory_iterator(usb, ec)) {
-        std::error_code ec2;
-        for (const auto &e : fs::directory_iterator(iface.path() / "sound", ec2))
-            if (e.path().filename().string().rfind("card", 0) == 0)
-                cards.push_back(e.path());
-    }
-    std::sort(cards.begin(), cards.end());
-    for (const fs::path &p : cards)
-        if (auto n = to_int(p.filename().string().substr(4)))
-            return int(*n);
-    return -1;
-}
-
 void sleep_s(double s)
 {
     std::this_thread::sleep_for(std::chrono::duration<double>(s));
@@ -118,38 +75,6 @@ void sleep_s(double s)
 }  // namespace
 
 namespace qmx {
-
-std::vector<Port> find()
-{
-    std::vector<Port> out;
-    std::vector<std::string> ttys;
-    std::error_code ec;
-    for (const auto &e : fs::directory_iterator("/sys/class/tty", ec)) {
-        std::string name = e.path().filename().string();
-        if (name.rfind("ttyACM", 0) == 0)
-            ttys.push_back(name);
-    }
-    std::sort(ttys.begin(), ttys.end(), [](const std::string &a, const std::string &b) {
-        return a.size() != b.size() ? a.size() < b.size() : a < b;
-    });
-    std::vector<fs::path> seen;
-    for (const std::string &name : ttys) {
-        std::string tty = "/dev/" + name;
-        fs::path usb = usb_device(tty);
-        // a QMX can show up to three serial ports
-        if (usb.empty() || std::find(seen.begin(), seen.end(), usb) != seen.end())
-            continue;
-        std::string product = read_file(usb / "product");
-        std::string text = read_file(usb / "manufacturer") + " " + product;
-        std::transform(text.begin(), text.end(), text.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-        if (text.find("qrp labs") != std::string::npos || text.find("qmx") != std::string::npos) {
-            seen.push_back(usb);
-            out.push_back({tty, card_of(usb), product.empty() ? "QMX" : product});
-        }
-    }
-    return out;
-}
 
 Caps caps()
 {
@@ -188,23 +113,18 @@ void QmxRadio::open(const std::string &tty_arg, const std::string &audio_in,
                     const std::string &audio_out)
 {
     close();
-    std::string tty = tty_arg;
-    int card = -1;
-    if (tty.empty()) {
+    qmx::Port port;
+    if (tty_arg.empty()) {
         std::vector<qmx::Port> found = qmx::find();
         if (found.empty())
             throw IoError("no QMX on USB");
-        tty = found[0].tty;
-        card = found[0].card;
+        port = found[0];
     } else {
-        fs::path usb = usb_device(tty);
-        card = usb.empty() ? -1 : card_of(usb);
+        port = qmx::port_at(tty_arg);
     }
-    label_ = tty;
-    const std::string hw = card < 0 ? "" : "hw:" + std::to_string(card) + ",0";
-    audio_in_ = !audio_in.empty() ? audio_in
-                : hw.empty() ? "" : "alsasrc device=" + hw + " latency-time=20000";
-    audio_out_ = !audio_out.empty() ? audio_out : hw.empty() ? "" : "alsasink device=" + hw;
+    label_ = port.tty;
+    audio_in_ = !audio_in.empty() ? audio_in : port.audio_in;
+    audio_out_ = !audio_out.empty() ? audio_out : port.audio_out;
     open_port();
     alive_ = true;
     thread_ = std::thread(&QmxRadio::run, this);
@@ -704,9 +624,10 @@ void QmxRadio::session()
     while (alive_) {
         now = monotonic();
         const bool want_tx = mox;
-        if (want_tx && tx_state == TX_NONE)
+        if (want_tx && tx_state == TX_NONE) {
             begin_tx(tx_carrier);
-        else if (tx_state != TX_NONE && !want_tx)
+            t_poll = now;                  // PC; still holds the last over's power at first
+        } else if (tx_state != TX_NONE && !want_tx)
             end_tx();
 
         const int64_t f = rx_freq;
