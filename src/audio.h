@@ -19,6 +19,16 @@ struct AudioError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A sound device the desktop knows of, and the GStreamer element that opens it.
+struct AudioDevice {
+    std::string name;                      // for people
+    std::string element;                   // e.g. pulsesink device=alsa_output.usb-…
+};
+
+/// Playback (sinks) or capture (sources) devices, from GstDeviceMonitor:
+/// PipeWire, PulseAudio or ALSA, whichever the system has.
+std::vector<AudioDevice> audio_devices(bool sources);
+
 class AudioOut {
 public:
     /// `sink`: a GStreamer element description; empty for the default output.
