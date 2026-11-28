@@ -1,1 +1,3 @@
 build/
+packaging/tools/
+*.AppImage

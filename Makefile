@@ -7,6 +7,7 @@
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
 #   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
+#   make appimage   rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
 #   make clean
 #
 # Packages needed for the front panel (Debian / Ubuntu / Raspberry Pi OS):
@@ -28,7 +29,7 @@ GUI_OBJ := $(GUI_SRC:src/%.cpp=$(BUILD)/%.o)
 
 # Only the front panel needs GTK and GStreamer: the simulator builds without
 # them, so their absence is an error only when the front panel is asked for.
-ifneq ($(filter gui check install deb $(BUILD)/rigface $(BUILD)/smoke_gui,$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
+ifneq ($(filter gui check install deb appimage $(BUILD)/rigface $(BUILD)/smoke_gui,$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
   MISSING := $(strip $(foreach p,$(PKGS),$(if $(shell pkg-config --exists $(p) && echo ok),,$(p))))
   ifneq ($(MISSING),)
     $(error Missing development packages for: $(MISSING). See the top of this Makefile)
@@ -106,15 +107,20 @@ install: gui
 	install -Dm755 $(BUILD)/rigface $(DESTDIR)$(PREFIX)/bin/rigface
 	install -Dm755 $(BUILD)/rigface-sim $(DESTDIR)$(PREFIX)/bin/rigface-sim
 	install -Dm644 packaging/rigface.desktop $(DESTDIR)$(PREFIX)/share/applications/io.github.rigface.desktop
+	install -Dm644 packaging/rigface.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/io.github.rigface.svg
 	install -Dm644 README.md $(DESTDIR)$(PREFIX)/share/doc/rigface/README.md
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/rigface $(DESTDIR)$(PREFIX)/bin/rigface-sim \
-	      $(DESTDIR)$(PREFIX)/share/applications/io.github.rigface.desktop
+	      $(DESTDIR)$(PREFIX)/share/applications/io.github.rigface.desktop \
+	      $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/io.github.rigface.svg
 	rm -rf $(DESTDIR)$(PREFIX)/share/doc/rigface
 
 deb: gui
 	packaging/build-deb.sh
+
+appimage: gui
+	packaging/build-appimage.sh
 
 $(BUILD):
 	mkdir -p $@
@@ -122,5 +128,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check install uninstall deb clean
+.PHONY: all sim gui test check install uninstall deb appimage clean
 -include $(wildcard $(BUILD)/*.d)

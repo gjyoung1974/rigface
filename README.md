@@ -231,12 +231,22 @@ which was written from the QMX manuals — not yet against a real QMX.
     make check           # that, and a smoke test against the simulator (needs a display)
     sudo make install    # /usr/local/bin; PREFIX= and DESTDIR= as usual
     make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
+    make appimage        # rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
 
-Every push and pull request is built and tested (the smoke test under Xvfb)
-by GitHub Actions in Debian bookworm, for amd64 and arm64; the `.deb`
-packages are attached to the run, and to a GitHub release when a `v*` tag is
-pushed. They install on Raspberry Pi OS (64-bit), Debian bookworm or later
-and Ubuntu 24.04 or later: `sudo apt install ./rigface_*.deb`.
+## Downloads
+
+Every push and pull request is built and tested by GitHub Actions (the smoke
+test under Xvfb), and the packages are attached to the run; pushing a `v*`
+tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
+
+- `rigface_<version>_<distro>_<arch>.deb` for Debian 12 (also Raspberry Pi
+  OS 64-bit) and 13, and Ubuntu 24.04, 26.04 and 26.10, on amd64 and arm64;
+  and Debian 13 on riscv64. Install the one for your release with
+  `sudo apt install ./rigface_*.deb`.
+- `rigface-<version>-<arch>.AppImage` for x86_64, aarch64 and riscv64, which
+  carries its own GTK and GStreamer and runs on Debian bookworm, Ubuntu 24.04
+  or anything newer: `chmod +x rigface-*.AppImage && ./rigface-*.AppImage`.
+  Symlink it as `rigface-sim` to run the simulator.
 
 `protocol.Radio` and `qmx.Radio` share one interface (described at the top of
 `protocol.Radio`), including what the radio can do — sample rates, modes,
