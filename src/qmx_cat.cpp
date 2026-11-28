@@ -1,0 +1,166 @@
+#include "qmx_cat.h"
+
+#include <algorithm>
+#include <cctype>
+
+namespace rigface::qmx {
+
+namespace {
+
+bool digits(const std::string &s, size_t at, size_t n)
+{
+    if (at + n > s.size())
+        return false;
+    for (size_t i = at; i < at + n; ++i)
+        if (!std::isdigit(static_cast<unsigned char>(s[i])))
+            return false;
+    return true;
+}
+
+}  // namespace
+
+std::optional<Status> parse_if(const std::string &b)
+{
+    // 11 frequency, 5 spaces, 5 RIT (+0200), RIT on, XIT, bank, 2 channel,
+    // TX, mode, RX VFO, scan, split, tone, tone number, space
+    if (b.size() < 31 || !digits(b, 0, 11) || (b[16] != '+' && b[16] != '-') || !digits(b, 17, 4)
+        || !digits(b, 21, 1) || !digits(b, 26, 2) || !digits(b, 30, 1))
+        return std::nullopt;
+    Status s;
+    s.freq = std::stoll(b.substr(0, 11));
+    s.rit = std::stoi(b.substr(17, 4)) * (b[16] == '-' ? -1 : 1);
+    s.rit_on = b[21] == '1';
+    s.tx = b[26] == '1';
+    s.mode = b[27] - '0';
+    s.split = b[30] == '1';
+    return s;
+}
+
+std::string cw_text(const std::string &text)
+{
+    static const std::string ok = "/?.,=+-'\"()[_<#>\\%!@:&$";
+    std::string out;
+    for (char c : text) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (std::isspace(u)) {
+            if (!out.empty() && out.back() != ' ')
+                out += ' ';
+        } else if (std::isalnum(u)) {
+            out += char(std::toupper(u));
+        } else if (ok.find(c) != std::string::npos) {
+            out += c;
+        }
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+std::string cw_chunk(std::string &queue, size_t room)
+{
+    if (room == 0 || queue.empty())
+        return "";
+    size_t n = std::min(room, queue.size());
+    if (n < queue.size()) {
+        // cut before the last space that fits; a single long word is cut where it must be
+        const size_t sp = queue.rfind(' ', n);
+        if (sp != std::string::npos && sp > 0)
+            n = sp;
+    }
+    std::string out = queue.substr(0, n);
+    queue.erase(0, n);
+    return out;
+}
+
+std::vector<std::string> split_bar(const std::string &text)
+{
+    std::vector<std::string> out;
+    size_t at = 0;
+    for (;;) {
+        const size_t bar = text.find('|', at);
+        out.push_back(text.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
+        if (bar == std::string::npos)
+            return out;
+        at = bar + 1;
+    }
+}
+
+std::optional<MenuItem> parse_menu_item(const std::string &body)
+{
+    const size_t a = body.find('|');
+    const size_t b = a == std::string::npos ? a : body.find('|', a + 1);
+    if (b == std::string::npos || !digits(body, 0, a) || a == 0 || !digits(body, a + 1, b - a - 1)
+        || b == a + 1 || a > 2 || b - a > 4)
+        return std::nullopt;
+    MenuItem it;
+    it.type = std::stoi(body.substr(0, a));
+    it.param = std::stoi(body.substr(a + 1, b - a - 1));
+    it.name = body.substr(b + 1);
+    if (it.type > MenuItem::MASK)
+        return std::nullopt;
+    // a grid page says how many columns it has: "Band config.[16]"
+    const size_t open = it.name.rfind('[');
+    if (!it.name.empty() && it.name.back() == ']' && open != std::string::npos
+        && digits(it.name, open + 1, it.name.size() - open - 2) && it.name.size() - open > 2) {
+        it.columns = std::stoi(it.name.substr(open + 1, it.name.size() - open - 2));
+        it.name.erase(open);
+    }
+    return it;
+}
+
+MenuReader::MenuReader()
+{
+    stack_.push_back({"", 0, 0});
+}
+
+bool MenuReader::step(const Query &query)
+{
+    while (!stack_.empty()) {
+        Level &lv = stack_.back();
+        if (lv.next >= 64 || items.size() >= size_t(MENU_MAX_ITEMS)) {
+            stack_.pop_back();
+            continue;
+        }
+        const std::string path = lv.prefix + std::to_string(lv.next);
+        const std::optional<std::string> r = query("MM" + path + "?");
+        std::optional<MenuItem> it = r ? parse_menu_item(*r) : std::nullopt;
+        if (!it) {                         // past the last item of this menu
+            stack_.pop_back();
+            continue;
+        }
+        ++lv.next;
+        const int depth = lv.depth;        // lv may move once the stack grows
+        it->path = path;
+        it->depth = depth;
+        if (it->type == MenuItem::LIST || it->type == MenuItem::MASK) {
+            auto known = lists_.find(it->param);
+            if (known == lists_.end()) {
+                const std::optional<std::string> l = query("ML" + std::to_string(it->param));
+                known = lists_.emplace(it->param, l ? split_bar(*l) : std::vector<std::string>{}).first;
+            }
+            it->choices = known->second;
+        }
+        if (it->has_value())
+            it->value = query("MM" + path).value_or("");
+        const bool descend = it->type == MenuItem::SUBMENU && !it->columns
+                             && depth + 1 < MENU_MAX_DEPTH;
+        items.push_back(std::move(*it));
+        if (descend)
+            stack_.push_back({path + "|", depth + 1, 0});
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::string> menu_set_commands(const MenuItem &item, const std::string &value)
+{
+    std::vector<std::string> out = {"MM" + item.path + "=" + value};
+    if (item.type == MenuItem::LIST || item.type == MenuItem::MASK) {
+        auto at = std::find(item.choices.begin(), item.choices.end(), value);
+        if (at != item.choices.end())
+            out.push_back("MM" + item.path + "=" + std::to_string(at - item.choices.begin()));
+    }
+    return out;
+}
+
+}  // namespace rigface::qmx

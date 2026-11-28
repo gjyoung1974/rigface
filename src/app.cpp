@@ -136,8 +136,15 @@ const char *const DEFAULTS = R"({
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
- "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false
+ "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
+ "cw_call": "",
+ "cw_mem": [["CQ", "CQ CQ DE {CALL} {CALL} K"], ["CQ POTA", "CQ POTA DE {CALL} {CALL} K"],
+            ["599 TU", "TU 5NN"], ["AGN?", "AGN?"], ["CALL", "{CALL}"], ["QRZ?", "QRZ?"],
+            ["RR TU", "RR TU 73"], ["73", "73 TU DE {CALL} E E"]]
 })";
+
+constexpr int CW_MEMORIES = 8;
+const int CW_SPEEDS[] = {12, 15, 18, 20, 22, 25, 28, 30, 35};
 
 std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
 std::string fmt(const char *format, ...)
@@ -609,6 +616,21 @@ void Panel::build()
     gtk_box_append(GTK_BOX(bezel), build_conn_menu());
     gtk_box_append(GTK_BOX(root), bezel);
 
+    // --- the QMX's SWR protection: a banner until it is reset ---
+    swr_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_add_css_class(swr_bar, "alarm");
+    GtkWidget *swr_text = new_label("SWR PROTECTION TRIPPED — the QMX will not transmit. "
+                                    "Check the antenna, then reset.", "alarmtext", 0.0f);
+    gtk_widget_set_hexpand(swr_text, TRUE);
+    gtk_box_append(GTK_BOX(swr_bar), swr_text);
+    GtkWidget *swr_reset = gtk_button_new_with_label("RESET");
+    gtk_widget_add_css_class(swr_reset, "key");
+    gtk_widget_set_focusable(swr_reset, FALSE);
+    on_signal(swr_reset, "clicked", [this] { reset_swr(); });
+    gtk_box_append(GTK_BOX(swr_bar), swr_reset);
+    gtk_widget_set_visible(swr_bar, FALSE);
+    gtk_box_append(GTK_BOX(root), swr_bar);
+
     // --- the "LCD" ---
     GtkWidget *screen = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(screen, "screen");
@@ -627,7 +649,9 @@ void Panel::build()
     b_nr = badge("NR");
     b_anf = badge("ANF");
     b_apf = badge("APF");
-    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_nb, b_nr, b_anf, b_apf, b_ovf})
+    b_rit = badge("RIT", "warn");
+    gtk_widget_set_visible(b_rit, FALSE);
+    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_rit, b_nb, b_nr, b_anf, b_apf, b_ovf})
         gtk_box_append(GTK_BOX(top), b);
     clock = new_label("", "clock", 1.0f);
     gtk_widget_set_hexpand(clock, TRUE);
@@ -726,6 +750,34 @@ void Panel::build()
                      this);
     gtk_widget_add_controller(k_pitch.button, ps);
 
+    // the QMX's own keyer sends these (KY): F1..F8 on the keyboard too
+    cw_row = row(left, "CW MEM");
+    for (int i = 0; i < CW_MEMORIES; ++i) {
+        const std::string cap = fmt("F%d", i + 1);
+        cw_keys.push_back(key("", [this, i] { send_cw_memory(i); }, cap.c_str()));
+        gtk_box_append(GTK_BOX(cw_row), cw_keys.back().button);
+    }
+    gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(cw_row), gap);
+    k_wpm = key("", [this] { cycle_wpm(); }, "WPM");
+    k_cwstop = key("STOP", [this] { stop_cw(); }, "SEND");
+    gtk_box_append(GTK_BOX(cw_row), k_wpm.button);
+    gtk_box_append(GTK_BOX(cw_row), k_cwstop.button);
+    // scroll over WPM: 1 WPM a click
+    GtkEventController *ws = gtk_event_controller_scroll_new(GtkEventControllerScrollFlags(
+        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE));
+    g_signal_connect(ws, "scroll",
+                     G_CALLBACK(+[](GtkEventControllerScroll *, double, double dy, gpointer p) -> gboolean {
+                         auto *self = static_cast<Panel *>(p);
+                         self->set_cw_wpm(int(self->cfg["keyer_wpm"].integer(20)) + (dy < 0 ? 1 : -1));
+                         return TRUE;
+                     }),
+                     this);
+    gtk_widget_add_controller(k_wpm.button, ws);
+    gtk_widget_set_visible(cw_row, FALSE);
+    show_cw_keys();
+
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_box_append(GTK_BOX(controls), right);
     GtkWidget *grid = gtk_grid_new();
@@ -761,7 +813,9 @@ void Panel::build()
             set_label(val, text(v));
             apply_all();
         });
-        gtk_grid_attach(GTK_GRID(grid), new_label(k.name, "rowcap", 0.0f), 0, line, 1, 1);
+        GtkWidget *cap = new_label(k.name, "rowcap", 0.0f);
+        knob_rows[k.key] = {cap, sc, val};
+        gtk_grid_attach(GTK_GRID(grid), cap, 0, line, 1, 1);
         gtk_grid_attach(GTK_GRID(grid), sc, 1, line, 1, 1);
         gtk_grid_attach(GTK_GRID(grid), val, 2, line, 1, 1);
         ++line;
@@ -808,6 +862,8 @@ GtkWidget *Panel::build_conn_menu()
         {"Disconnect", [this] { disconnect(); }},
         {"Audio devices…", [this] { show_audio_settings(); }},
         {"QMX settings…", [this] { show_qmx_settings(); }},
+        {"QMX menu…", [this] { show_qmx_menu(); }},
+        {"CW memories…", [this] { show_cw_memories(); }},
     };
     for (const auto &[label, fn] : items) {
         GtkWidget *b = gtk_button_new_with_label(label);
@@ -842,13 +898,16 @@ Mode Panel::vfo_mode()
 void Panel::apply_caps()
 {
     const Caps c = caps();
-    for (auto &[m, k] : mode_keys)
-        gtk_widget_set_sensitive(k.button, c.has_mode(m));
+    for (auto &[m, k] : mode_keys)         // a mode the radio lacks (FM on a QMX) is not offered
+        gtk_widget_set_visible(k.button, c.has_mode(m));
     for (const Band &b : BANDS)
         gtk_widget_set_sensitive(band_key(b.name).button,
                                  double(c.freq_lo) <= b.lo && b.hi <= double(c.freq_hi));
-    gtk_widget_set_sensitive(sliders["rf_gain"], c.has_rf_gain);
-    gtk_widget_set_sensitive(sliders["power"], c.has_drive);
+    // knobs the radio has no use for (RF and PWR on a QMX) are hidden, caption and all
+    for (GtkWidget *w : knob_rows["rf_gain"])
+        gtk_widget_set_visible(w, c.has_rf_gain);
+    for (GtkWidget *w : knob_rows["power"])
+        gtk_widget_set_visible(w, c.has_drive);
     gtk_widget_set_sensitive(k_span.button, c.rates.size() > 1);
     gtk_widget_set_visible(b_gain, c.has_rf_gain);
     meter->po_max = c.max_power;
@@ -908,6 +967,8 @@ void Panel::apply_radio()
     radio->drive = int(std::lround(cfg["power"].num() * 2.55));
     radio->set_mic_gain(cfg["mic_gain"].num(4.0));
     radio->set_rate(rate());
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
+        q->cw_wpm = int(std::clamp<int64_t>(cfg["keyer_wpm"].integer(20), 5, 60));
 }
 
 /// Push the whole state to DSP, radio and every readout.
@@ -995,6 +1056,8 @@ void Panel::apply_all()
     gtk_widget_set_sensitive(k_apf.button, cw);
     gtk_widget_set_sensitive(k_pitch.button, cw);
     gtk_widget_set_sensitive(k_spot.button, cw);
+    // the CW memories: the QMX's own keyer, in CW mode only
+    gtk_widget_set_visible(cw_row, cw && std::strcmp(caps().kind, "qmx") == 0);
     set_label(k_pitch.value, fmt("%d Hz", pitch));
     set_label(b_mode, mode_name(mode));
     const int fi = filter_index(mode);
@@ -1376,9 +1439,13 @@ bool Panel::on_key(guint keyval, GdkModifierType state)
         if (entry->empty())
             entry.reset();
     } else if (name == "Escape") {
-        if (!entry)
+        if (!entry) {
             set_tx(false);
+            stop_cw();
+        }
         entry.reset();
+    } else if (name.size() == 2 && name[0] == 'F' && name[1] >= '1' && name[1] < '1' + CW_MEMORIES) {
+        send_cw_memory(name[1] - '1');
     } else if ((name == "Return" || name == "KP_Enter") && entry) {
         char *end = nullptr;
         const double v = g_ascii_strtod(entry->c_str(), &end);
@@ -1602,6 +1669,7 @@ void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
     cfg["keyer_wpm"] = s.keyer_wpm;
     cfg["keyer_swap"] = s.keyer_swap;
     save_config();
+    show_cw_keys();
     if (s.keyer_port != old.keyer_port || s.keyer_mode != old.keyer_mode
         || s.keyer_wpm != old.keyer_wpm || s.keyer_swap != old.keyer_swap || !paddle_error.empty()) {
         paddle_error = start_paddle();
@@ -1614,7 +1682,7 @@ void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
         connect("qmx");
     } else if (on_qmx) {                   // the rest takes effect at once
         radio->caps.smeter_cal = s.smeter_cal;
-        apply_caps();
+        apply_caps();                      // ... the keyer speed (KS) too
     } else {
         apply_all();                       // the microphone gain is shared with other radios
     }
@@ -1980,6 +2048,420 @@ void Panel::show_qmx_settings()
     gtk_window_present(GTK_WINDOW(d.win));
 }
 
+// ---- the QMX's own features ------------------------------------------------------------
+
+std::shared_ptr<QmxRadio> Panel::qmx_radio() const
+{
+    return std::dynamic_pointer_cast<QmxRadio>(radio);
+}
+
+std::string Panel::cw_memory_label(int n)
+{
+    const Json &m = cfg.get("cw_mem").at(size_t(n));
+    const std::string label = trim(m.at(0).str());
+    return !label.empty() ? label : trim(m.at(1).str()).substr(0, 8);
+}
+
+std::string Panel::cw_memory_text(int n)
+{
+    std::string text = cfg.get("cw_mem").at(size_t(n)).at(1).str();
+    const std::string call = trim(cfg["cw_call"].str());
+    for (size_t at; (at = text.find("{CALL}")) != std::string::npos;)
+        text.replace(at, 6, call);
+    return qmx::cw_text(text);
+}
+
+bool Panel::send_cw_memory(int n)
+{
+    const std::shared_ptr<QmxRadio> q = qmx_radio();
+    if (n < 0 || n >= CW_MEMORIES || !q || !q->streaming || vfo_mode() != Mode::CW || tx_on)
+        return false;
+    if (cfg.get("cw_mem").at(size_t(n)).at(1).str().find("{CALL}") != std::string::npos
+        && trim(cfg["cw_call"].str()).empty()) {
+        cw_error = "CW memories: set your callsign (RADIO → CW memories…)";
+        return false;
+    }
+    cw_error.clear();
+    if (!q->send_cw(cw_memory_text(n)))
+        return false;
+    cw_mem_on_ = n;
+    show_cw_keys();
+    return true;
+}
+
+void Panel::stop_cw()
+{
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio(); q && q->cw_sending)
+        q->stop_cw();
+}
+
+void Panel::set_cw_wpm(int wpm)
+{
+    wpm = std::clamp(wpm, 5, 60);
+    if (wpm == cfg["keyer_wpm"].integer(20))
+        return;
+    cfg["keyer_wpm"] = wpm;
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
+        q->cw_wpm = wpm;
+    if (paddle)                            // the paddle's keyer goes the same speed
+        if (paddle_error = start_paddle(); !paddle_error.empty())
+            std::fprintf(stderr, "%s\n", paddle_error.c_str());
+    show_cw_keys();
+}
+
+void Panel::cycle_wpm()
+{
+    const int now = int(cfg["keyer_wpm"].integer(20));
+    for (int w : CW_SPEEDS)
+        if (w > now) {
+            set_cw_wpm(w);
+            return;
+        }
+    set_cw_wpm(CW_SPEEDS[0]);
+}
+
+void Panel::show_cw_keys()
+{
+    for (int i = 0; i < CW_MEMORIES && size_t(i) < cw_keys.size(); ++i) {
+        set_label(cw_keys[size_t(i)].value, cw_memory_label(i));
+        set_class(cw_keys[size_t(i)].button, "on", i == cw_mem_on_);
+    }
+    set_label(k_wpm.value, fmt("%d", int(cfg["keyer_wpm"].integer(20))));
+    set_class(k_cwstop.button, "on", cw_mem_on_ >= 0);
+}
+
+void Panel::reset_swr()
+{
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
+        q->reset_swr();
+}
+
+void Panel::show_cw_memories()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    Dialog d(this, "CW memories");
+    GtkWidget *call = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(call), cfg["cw_call"].str().c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(call), "N0CALL");
+    d.add("Callsign", call,
+          "Stands in for {CALL} below. Sent by the QMX's own keyer in CW mode at the WPM "
+          "key's speed; Esc or STOP ends it. Prosigns: [ BT, _ AR, < AS, > SK, = KN, # HH.");
+    struct Line {
+        GtkWidget *label, *text;
+    };
+    auto lines = std::make_shared<std::vector<Line>>();
+    for (int i = 0; i < CW_MEMORIES; ++i) {
+        const Json &m = cfg.get("cw_mem").at(size_t(i));
+        Line l{gtk_entry_new(), gtk_entry_new()};
+        gtk_editable_set_text(GTK_EDITABLE(l.label), m.at(0).str().c_str());
+        gtk_editable_set_text(GTK_EDITABLE(l.text), m.at(1).str().c_str());
+        gtk_editable_set_width_chars(GTK_EDITABLE(l.label), 8);
+        gtk_entry_set_max_length(GTK_ENTRY(l.label), 10);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(l.label), "key label");
+        gtk_editable_set_width_chars(GTK_EDITABLE(l.text), 30);
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_hexpand(l.text, TRUE);
+        gtk_box_append(GTK_BOX(box), l.label);
+        gtk_box_append(GTK_BOX(box), l.text);
+        lines->push_back(l);
+        d.add(fmt("F%d", i + 1).c_str(), box, nullptr);
+    }
+    GtkWidget *win = d.win;
+    d.button("Cancel", false, [win] { gtk_window_destroy(GTK_WINDOW(win)); });
+    d.button("Save", true, [this, win, call, lines] {
+        cfg["cw_call"] = trim(gtk_editable_get_text(GTK_EDITABLE(call)));
+        Json::Array mem;
+        for (const Line &l : *lines)
+            mem.push_back(Json(Json::Array{Json(trim(gtk_editable_get_text(GTK_EDITABLE(l.label)))),
+                                           Json(trim(gtk_editable_get_text(GTK_EDITABLE(l.text))))}));
+        cfg["cw_mem"] = Json(mem);
+        cw_error.clear();
+        save_config();
+        show_cw_keys();
+        gtk_window_destroy(GTK_WINDOW(win));
+    });
+    gtk_window_present(GTK_WINDOW(d.win));
+}
+
+void Panel::read_qmx_menu(std::function<void(bool ok)> done)
+{
+    const std::shared_ptr<QmxRadio> q = qmx_radio();
+    if (!q || !q->streaming) {
+        done(false);
+        return;
+    }
+    auto reader = std::make_shared<qmx::MenuReader>();
+    q->post(
+        [this, alive = alive_, reader, done](QmxRadio::Cat &cat) {
+            if (reader->step(cat.query))
+                return true;
+            idle(alive, [this, reader, done] {
+                qmx_menu = reader->items;
+                done(true);
+            });
+            return false;
+        },
+        [alive = alive_, done] { idle(alive, [done] { done(false); }); });
+}
+
+void Panel::write_qmx_menu(const std::vector<std::pair<qmx::MenuItem, std::string>> &changes,
+                           std::function<void(std::map<std::string, std::string>,
+                                              std::vector<std::string>)> done)
+{
+    const std::shared_ptr<QmxRadio> q = qmx_radio();
+    if (!q) {
+        std::vector<std::string> all;
+        for (const auto &c : changes)
+            all.push_back(c.first.path);
+        done({}, all);
+        return;
+    }
+    q->post(
+        [this, alive = alive_, changes, done](QmxRadio::Cat &cat) {
+            std::map<std::string, std::string> values;
+            std::vector<std::string> refused;
+            for (const auto &[item, value] : changes) {
+                bool ok = false;
+                std::string now = item.value;
+                for (const std::string &cmd : qmx::menu_set_commands(item, value)) {
+                    cat.set(cmd);
+                    now = cat.query("MM" + item.path).value_or(now);
+                    if ((ok = g_ascii_strcasecmp(now.c_str(), value.c_str()) == 0))
+                        break;
+                }
+                values[item.path] = now;
+                if (!ok)
+                    refused.push_back(item.path);
+            }
+            if (refused.size() < changes.size())
+                cat.set("MU");             // into effect now, whatever "MM Effect" says
+            idle(alive, [this, values, refused, done] {
+                for (qmx::MenuItem &m : qmx_menu)
+                    if (auto v = values.find(m.path); v != values.end())
+                        m.value = v->second;
+                done(values, refused);
+            });
+            return false;
+        },
+        [alive = alive_, changes, done] {
+            std::vector<std::string> all;
+            for (const auto &c : changes)
+                all.push_back(c.first.path);
+            idle(alive, [done, all] { done({}, all); });
+        });
+}
+
+namespace {
+
+/// The QMX menu window: one line per menu item, values editable, written on demand.
+struct MenuForm {
+    Panel *panel;
+    GtkWidget *win, *list, *status, *write;
+    struct Row {
+        qmx::MenuItem item;
+        std::function<std::string()> get;
+        std::function<void(const std::string &)> put;
+    };
+    std::vector<Row> rows;
+    std::shared_ptr<bool> open = std::make_shared<bool>(true);
+
+    void say(const std::string &text) { gtk_label_set_label(GTK_LABEL(status), text.c_str()); }
+
+    void fill()
+    {
+        while (GtkWidget *c = gtk_widget_get_first_child(list))
+            gtk_box_remove(GTK_BOX(list), c);
+        rows.clear();
+        for (const qmx::MenuItem &it : panel->qmx_menu) {
+            const int indent = 18 * it.depth;
+            if (it.type == qmx::MenuItem::SUBMENU || it.type == qmx::MenuItem::INFO) {
+                std::string text = it.name;
+                if (it.columns)
+                    text += "   (a table: edit it on the radio)";
+                GtkWidget *h = new_label(text.c_str(), it.depth ? "menusub" : "menuhead", 0.0f);
+                gtk_widget_set_margin_start(h, indent);
+                gtk_widget_set_margin_top(h, it.depth ? 4 : 12);
+                gtk_box_append(GTK_BOX(list), h);
+                continue;
+            }
+            if (!it.has_value())           // actions (factory reset...) stay on the radio
+                continue;
+            GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+            gtk_widget_set_margin_start(line, indent);
+            GtkWidget *cap = new_label(it.name.c_str(), "setcap", 0.0f);
+            gtk_widget_set_hexpand(cap, TRUE);
+            gtk_box_append(GTK_BOX(line), cap);
+            Row row{it, nullptr, nullptr};
+            GtkWidget *w;
+            if ((it.type == qmx::MenuItem::LIST || it.type == qmx::MenuItem::MASK) && !it.choices.empty()) {
+                std::vector<std::string> choices = it.choices;
+                if (std::find(choices.begin(), choices.end(), it.value) == choices.end())
+                    choices.push_back(it.value);
+                std::vector<const char *> strs;
+                for (const std::string &c : choices)
+                    strs.push_back(c.c_str());
+                strs.push_back(nullptr);
+                w = gtk_drop_down_new_from_strings(strs.data());
+                auto pick = [w, choices](const std::string &v) {
+                    for (size_t i = 0; i < choices.size(); ++i)
+                        if (g_ascii_strcasecmp(choices[i].c_str(), v.c_str()) == 0)
+                            gtk_drop_down_set_selected(GTK_DROP_DOWN(w), guint(i));
+                };
+                pick(it.value);
+                row.get = [w, choices] {
+                    const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(w));
+                    return at < choices.size() ? choices[at] : std::string();
+                };
+                row.put = pick;
+            } else if (it.type == qmx::MenuItem::BYTE) {
+                w = gtk_spin_button_new_with_range(0, 255, 1);
+                gtk_spin_button_set_value(GTK_SPIN_BUTTON(w), g_ascii_strtod(it.value.c_str(), nullptr));
+                row.get = [w] { return fmt("%d", gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(w))); };
+                row.put = [w](const std::string &v) {
+                    gtk_spin_button_set_value(GTK_SPIN_BUTTON(w), g_ascii_strtod(v.c_str(), nullptr));
+                };
+            } else {                       // string, number: as the radio writes it
+                w = gtk_entry_new();
+                gtk_editable_set_text(GTK_EDITABLE(w), it.value.c_str());
+                if (it.param > 0) {
+                    gtk_entry_set_max_length(GTK_ENTRY(w), it.param);
+                    gtk_editable_set_width_chars(GTK_EDITABLE(w), std::min(it.param + 2, 24));
+                }
+                if (it.type == qmx::MenuItem::NUMBER)
+                    gtk_entry_set_input_purpose(GTK_ENTRY(w), GTK_INPUT_PURPOSE_NUMBER);
+                row.get = [w] { return trim(gtk_editable_get_text(GTK_EDITABLE(w))); };
+                row.put = [w](const std::string &v) { gtk_editable_set_text(GTK_EDITABLE(w), v.c_str()); };
+            }
+            gtk_widget_set_size_request(w, 170, -1);
+            gtk_box_append(GTK_BOX(line), w);
+            gtk_box_append(GTK_BOX(list), line);
+            rows.push_back(std::move(row));
+        }
+    }
+};
+
+}  // namespace
+
+void Panel::show_qmx_menu()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    auto form = std::make_shared<MenuForm>();
+    form->panel = this;
+    GtkWidget *win = form->win = settings_win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "QMX menu");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(this->win));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 560, 640);
+    gtk_widget_add_css_class(win, "rb");
+    gtk_widget_add_css_class(win, "settings");
+    on_signal(win, "destroy", [this, form] {
+        *form->open = false;
+        settings_win = nullptr;
+    });
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed",
+                     G_CALLBACK(+[](GtkEventControllerKey *, guint keyval, guint, GdkModifierType,
+                                    gpointer w) -> gboolean {
+                         if (keyval != GDK_KEY_Escape)
+                             return FALSE;
+                         gtk_window_destroy(GTK_WINDOW(w));
+                         return TRUE;
+                     }),
+                     win);
+    gtk_widget_add_controller(win, keys);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    GtkWidget *hint = new_label("The QMX's configuration menu, read over CAT. Changes are written "
+                                "to the radio's memory when you press Write, and take effect at once.",
+                                "hint", 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_box_append(GTK_BOX(box), hint);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    form->list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_end(form->list, 12);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), form->list);
+    gtk_box_append(GTK_BOX(box), scroll);
+    form->status = new_label("", "hint", 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(form->status), TRUE);
+    gtk_box_append(GTK_BOX(box), form->status);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(box), buttons);
+    auto button = [buttons](const char *label, bool primary) {
+        GtkWidget *b = gtk_button_new_with_label(label);
+        gtk_widget_add_css_class(b, "key");
+        if (primary)
+            gtk_widget_add_css_class(b, "on");
+        gtk_box_append(GTK_BOX(buttons), b);
+        return b;
+    };
+    GtkWidget *reload = button("Reload", false);
+    GtkWidget *close = button("Close", false);
+    form->write = button("Write to radio", true);
+
+    auto read = [form] {
+        if (!form->panel->qmx_radio()) {
+            form->say("Connect a QMX to read its menu.");
+            return;
+        }
+        form->say("Reading the menu from the radio…");
+        gtk_widget_set_sensitive(form->write, FALSE);
+        form->panel->read_qmx_menu([form](bool ok) {
+            if (!*form->open)
+                return;
+            form->fill();
+            gtk_widget_set_sensitive(form->write, !form->rows.empty());
+            form->say(!ok ? "The radio went away before the menu was read."
+                      : form->panel->qmx_menu.empty()
+                          ? "The radio did not answer the menu commands (MM needs firmware 1_02_006 or later)."
+                          : fmt("%zu settings read.", form->rows.size()));
+        });
+    };
+    on_signal(reload, "clicked", read);
+    on_signal(close, "clicked", [win] { gtk_window_destroy(GTK_WINDOW(win)); });
+    on_signal(form->write, "clicked", [form] {
+        std::vector<std::pair<qmx::MenuItem, std::string>> changes;
+        for (const MenuForm::Row &r : form->rows)
+            if (const std::string v = r.get(); v != r.item.value)
+                changes.emplace_back(r.item, v);
+        if (changes.empty()) {
+            form->say("Nothing changed.");
+            return;
+        }
+        form->say("Writing…");
+        form->panel->write_qmx_menu(changes, [form](std::map<std::string, std::string> values,
+                                                    std::vector<std::string> refused) {
+            if (!*form->open)
+                return;
+            std::string bad;
+            for (MenuForm::Row &r : form->rows)
+                if (auto v = values.find(r.item.path); v != values.end()) {
+                    r.item.value = v->second;
+                    r.put(v->second);      // what the radio has now
+                    if (std::find(refused.begin(), refused.end(), r.item.path) != refused.end())
+                        bad += (bad.empty() ? "" : ", ") + r.item.name;
+                }
+            form->say(bad.empty() ? fmt("%zu setting(s) written.", values.size())
+                                  : "The radio refused: " + bad + ".");
+        });
+    });
+    gtk_window_present(GTK_WINDOW(win));
+    read();
+}
+
 // ---- speaker and microphone -------------------------------------------------------------
 
 void Panel::open_audio()
@@ -2108,6 +2590,16 @@ bool Panel::tick()
         ext_tx = ext;                      // keyed (or released) at the radio itself
         show_tx();
     }
+    const std::shared_ptr<QmxRadio> q = qmx_radio();
+    gtk_widget_set_visible(swr_bar, live && q && q->swr_locked);
+    const bool rit = live && q && q->rit_on;
+    gtk_widget_set_visible(b_rit, rit);
+    if (rit)
+        set_label(b_rit, fmt("RIT %+d", q->rit.load()));
+    if (cw_mem_on_ >= 0 && !(q && q->cw_sending)) {
+        cw_mem_on_ = -1;
+        show_cw_keys();
+    }
     if (live) {
         if (rx.rate == scope->rate) {
             std::vector<float> power = rx.spectrum();
@@ -2163,7 +2655,8 @@ bool Panel::tick()
                 !i.fw.empty() ? i.fw : i.version ? fmt("%d.%d", i.version / 10, i.version % 10) : "";
             status = (i.name.empty() ? "Radio" : i.name) + "  ·  "
                      + (sim ? "simulated band" : r->label()) + (fw.empty() ? "" : "  ·  fw " + fw)
-                     + (paddle_error.empty() ? "" : "  ·  " + paddle_error);
+                     + (paddle_error.empty() ? "" : "  ·  " + paddle_error)
+                     + (cw_error.empty() ? "" : "  ·  " + cw_error);
         } else if (r && monotonic() - conn_t_ > 2.0) {
             const std::string err = r->error();
             status = !err.empty() ? err : "No response from " + r->label() + " — retrying";

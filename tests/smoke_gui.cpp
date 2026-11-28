@@ -6,11 +6,14 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -101,6 +104,30 @@ struct RigClient {
 
 std::vector<double> meter_readings;
 double held_floor = 0.0;
+int base_offset = 0;
+std::string ks_reply;
+bool menu_read = false, menu_written = false;
+std::map<std::string, std::string> menu_values;
+std::vector<std::string> menu_refused;
+
+/// CAT commands into the simulated QMX as if typed at the radio: the
+/// pseudo-terminal takes a second writer; set commands answer nothing.
+void at_radio(Panel &p, const char *cmds)
+{
+    const int fd = open(p.radio->label().c_str(), O_WRONLY | O_NOCTTY);
+    if (fd < 0 || write(fd, cmds, std::strlen(cmds)) < 0)
+        check(std::string("write to the simulated QMX: ") + cmds, false);
+    if (fd >= 0)
+        close(fd);
+}
+
+const qmx::MenuItem *menu_item(Panel &p, const std::string &name)
+{
+    for (const qmx::MenuItem &m : p.qmx_menu)
+        if (m.name == name)
+            return &m;
+    return nullptr;
+}
 
 struct Step {
     int wait_ms;                           // before running this step
@@ -110,6 +137,10 @@ struct Step {
 const std::vector<Step> STEPS = {
     {2500, [](Panel &p) {
          check("streaming from simulator", p.radio && p.radio->streaming && p.scope->live);
+         check("HPSDR: no CW memory keys", !gtk_widget_get_visible(p.cw_row));
+         check("HPSDR: RF and PWR knobs and the FM key shown",
+               gtk_widget_get_visible(p.sliders["rf_gain"]) && gtk_widget_get_visible(p.sliders["power"])
+                   && gtk_widget_get_visible(p.mode_key(Mode::FM).button));
          check("spectrum arriving", p.scope->db.has_value());
          check("audio path running", p.rx.rate == 192000 && p.rx.level_dbfs > -130);
 
@@ -283,6 +314,12 @@ const std::vector<Step> STEPS = {
          check("simulated QMX streaming", p.radio && p.radio->streaming
                                               && std::string(p.radio->caps.kind) == "qmx");
          check("QMX scope is 48 kHz with the IF offset", p.scope->rate == 48000 && p.scope->mark != 0);
+         check("QMX: no RF or PWR knob, no FM key",
+               !gtk_widget_get_visible(p.sliders["rf_gain"]) && !gtk_widget_get_visible(p.sliders["power"])
+                   && !gtk_widget_get_visible(p.knob_rows["power"][0])
+                   && !gtk_widget_get_visible(p.mode_key(Mode::FM).button)
+                   && gtk_widget_get_visible(p.mode_key(Mode::AM).button)
+                   && gtk_widget_get_visible(p.sliders["af"]));
          p.set_freq(7'030'000);
      }},
     {700, [](Panel &p) {
@@ -377,6 +414,97 @@ const std::vector<Step> STEPS = {
          const double median = meter_readings[meter_readings.size() / 2];
          std::printf("     meter %.1f dBm (median of 1 s) after calibrating to S9\n", median);
          check("S-meter reads S9 after calibration", std::fabs(median - S9_DBM) < 4.0);
+     }},
+    {300, [](Panel &p) {
+         check("QMX status from IF;", p.qmx_radio() && !p.qmx_radio()->rit_on
+                                          && !gtk_widget_get_visible(p.b_rit));
+         base_offset = p.radio->if_offset;
+         at_radio(p, "RT1;RU200;");        // RIT turned on at the radio
+     }},
+    {1000, [](Panel &p) {
+         const std::shared_ptr<QmxRadio> q = p.qmx_radio();
+         check("RIT at the radio shown", q->rit_on && q->rit == 200 && gtk_widget_get_visible(p.b_rit)
+                                             && label(p.b_rit) == "RIT +200");
+         check("receiver follows the RIT (LO from PL)", p.radio->if_offset == base_offset - 200);
+         at_radio(p, "RC;RT0;ZZSWR1;");    // RIT off, and a high-SWR trip
+     }},
+    {1600, [](Panel &p) {
+         check("RIT off again", !p.qmx_radio()->rit_on && !gtk_widget_get_visible(p.b_rit)
+                                    && p.radio->if_offset == base_offset);
+         check("SWR protection banner", gtk_widget_get_visible(p.swr_bar) && p.qmx_radio()->swr_locked);
+         p.reset_swr();
+     }},
+    {1600, [](Panel &p) {
+         check("SWR protection reset (SR0;)", !gtk_widget_get_visible(p.swr_bar) && !p.qmx_radio()->swr_locked);
+         check("CW memory keys hidden outside CW", !gtk_widget_get_visible(p.cw_row));
+         p.set_mode(Mode::CW);
+         check("CW memory keys shown in CW", gtk_widget_get_visible(p.cw_row));
+         check("CW memory needs a callsign", !p.send_cw_memory(0) && !p.cw_error.empty());
+         p.cfg["cw_call"] = "K1ABC";
+         check("CW memory text", p.cw_memory_text(0) == "CQ CQ DE K1ABC K1ABC K"
+                                     && label(p.cw_keys[1].value) == "CQ POTA");
+         p.set_cw_wpm(40);
+     }},
+    {600, [](Panel &p) {
+         p.qmx_radio()->post([](QmxRadio::Cat &cat) {
+             ks_reply = cat.query("KS").value_or("none");
+             return false;
+         });
+     }},
+    {400, [](Panel &p) {
+         check("CW speed sent to the QMX (KS)", ks_reply == "040" && label(p.k_wpm.value) == "40");
+         key(p, "F4");                     // AGN?: 1.2 s at 40 WPM
+     }},
+    {700, [](Panel &p) {
+         check("CW memory sending (KY)", p.qmx_radio()->cw_sending && p.ext_tx
+                                             && gtk_widget_has_css_class(p.cw_keys[3].button, "on"));
+     }},
+    {2200, [](Panel &p) {
+         check("CW memory done", !p.qmx_radio()->cw_sending && !p.ext_tx
+                                     && !gtk_widget_has_css_class(p.cw_keys[3].button, "on"));
+         p.send_cw_memory(0);
+     }},
+    {700, [](Panel &p) {
+         check("long CW memory sending", p.qmx_radio()->cw_sending && p.ext_tx);
+         key(p, "Escape");
+     }},
+    {1200, [](Panel &p) {
+         check("Esc stops CW memory", !p.qmx_radio()->cw_sending && !p.ext_tx);
+         p.set_mode(Mode::USB);
+         check("CW memories only in CW", !p.send_cw_memory(3) && !gtk_widget_get_visible(p.cw_row));
+         p.read_qmx_menu([](bool ok) { menu_read = ok; });
+     }},
+    {2500, [](Panel &p) {
+         const qmx::MenuItem *mode = menu_item(p, "Keyer mode");
+         const qmx::MenuItem *thr = menu_item(p, "Threshold S");
+         check("QMX menu read (MM / ML)", menu_read && mode && mode->value == "IAMBIC A"
+                                              && mode->choices.size() == 4 && thr && thr->value == "4"
+                                              && menu_item(p, "Band config.")
+                                              && menu_item(p, "Band config.")->columns == 16);
+         if (!mode || !thr)
+             return;
+         p.write_qmx_menu({{*mode, "IAMBIC B"}, {*thr, "99"}},
+                          [](std::map<std::string, std::string> v, std::vector<std::string> r) {
+                              menu_written = true;
+                              menu_values = v;
+                              menu_refused = r;
+                          });
+     }},
+    {800, [](Panel &p) {
+         const qmx::MenuItem *mode = menu_item(p, "Keyer mode");
+         check("QMX menu written, bad value refused",
+               menu_written && mode && mode->value == "IAMBIC B" && menu_refused.size() == 1
+                   && menu_values[menu_item(p, "Threshold S")->path] == "4");
+         p.show_qmx_menu();
+     }},
+    {2500, [](Panel &p) {
+         check("QMX menu window lists the settings", p.settings_win != nullptr);
+         if (p.settings_win)
+             gtk_window_destroy(GTK_WINDOW(p.settings_win));
+         p.show_cw_memories();
+         check("CW memories window opens", p.settings_win != nullptr);
+         if (p.settings_win)
+             gtk_window_destroy(GTK_WINDOW(p.settings_win));
      }},
     {700, [](Panel &p) {
          check("QMX follows VFO", p.radio->rx_freq == 7'030'000);

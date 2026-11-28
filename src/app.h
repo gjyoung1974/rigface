@@ -22,6 +22,7 @@
 #include "dsp.h"
 #include "json.h"
 #include "keyer.h"
+#include "qmx.h"
 #include "radio.h"
 #include "rigctl.h"
 #include "widgets.h"
@@ -145,6 +146,34 @@ public:
     void on_paddle(bool down);
     GtkWidget *settings_win = nullptr;     // a settings window while it is open
 
+    // ---- the QMX's own features over CAT
+    /// The radio, if it is a QMX.
+    std::shared_ptr<QmxRadio> qmx_radio() const;
+    /// CW memory n (0..7, F1..F8): its key label and its text with {CALL}
+    /// replaced by the callsign (cw_call); stored as cw_mem [[label, text], ...].
+    std::string cw_memory_label(int n);
+    std::string cw_memory_text(int n);
+    /// Send memory n with the QMX's own keyer (KY); false if it cannot be sent now.
+    bool send_cw_memory(int n);
+    void stop_cw();
+    /// One CW speed: the QMX's keyer (KS), its memories and the paddle's keyer.
+    void set_cw_wpm(int wpm);
+    void cycle_wpm();
+    void show_cw_memories();
+    std::string cw_error;                  // shown on the status line while set
+    /// Unlock the QMX's transmitter after its SWR protection tripped (SR0;).
+    void reset_swr();
+    /// Read the QMX's configuration menu (MM / ML) into qmx_menu, then done(ok).
+    void read_qmx_menu(std::function<void(bool ok)> done);
+    /// Write menu values (stored in the radio's EEPROM), then put them into
+    /// effect (MU;). done gets the values read back, by path, and the paths the
+    /// radio refused.
+    void write_qmx_menu(const std::vector<std::pair<qmx::MenuItem, std::string>> &changes,
+                        std::function<void(std::map<std::string, std::string> values,
+                                           std::vector<std::string> refused)> done);
+    void show_qmx_menu();
+    std::vector<qmx::MenuItem> qmx_menu;
+
     // ---- speaker and microphone (audio_sink / audio_source)
     /// Store them and reopen the speaker and microphone with them.
     void apply_audio_settings(const std::string &sink, const std::string &source);
@@ -188,7 +217,10 @@ public:
     GtkWidget *status_label = nullptr, *addr_entry = nullptr;
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
               *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
-              *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr;
+              *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr, *b_rit = nullptr;
+    GtkWidget *swr_bar = nullptr;          // the QMX's SWR protection has locked transmit
+    GtkWidget *cw_row = nullptr;           // the QMX's CW memories
+    std::vector<Key> cw_keys;              // F1..F8
     GtkWidget *clock = nullptr, *vfo_label = nullptr, *sub_label = nullptr;
     std::unique_ptr<FreqDisplay> freq;
     std::unique_ptr<Meter> meter;
@@ -196,8 +228,9 @@ public:
     std::vector<std::pair<std::string, Key>> band_keys;        // in BANDS order
     std::vector<std::pair<Mode, Key>> mode_keys;
     std::map<std::string, GtkWidget *> sliders;
+    std::map<std::string, std::vector<GtkWidget *>> knob_rows;   // caption, slider, value
     Key k_fil, k_agc, k_nb, k_nr, k_anf, k_apf, k_step, k_span, k_ab, k_aeqb, k_split, k_tune,
-        k_tx, k_peak, k_avg, k_floor, k_pitch, k_spot;
+        k_tx, k_peak, k_avg, k_floor, k_pitch, k_spot, k_wpm, k_cwstop;
 
     Key &band_key(const std::string &name);
     Key &mode_key(Mode m);
@@ -224,6 +257,7 @@ private:
     void save_config();
     void stop_sim();
     void open_audio();
+    void show_cw_keys();                   // labels and lights of the CW memory keys
 
     long ticks_ = 0;
     std::deque<double> levels_;            // the last second of passband levels, dBFS
@@ -239,6 +273,7 @@ private:
     std::optional<std::tuple<Mode, double, double>> dsp_key_;
     int offset_ = 0;
     int sim_fd_ = -1;                      // the simulator's standard output, if piped
+    int cw_mem_on_ = -1;                   // the CW memory being sent
 
     std::mutex q_lock_;
     std::condition_variable q_cond_;

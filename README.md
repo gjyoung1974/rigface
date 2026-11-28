@@ -35,6 +35,7 @@ Thus far two radios are supported:
 | CW pitch | PITCH: 400–900 Hz in 50 Hz steps; scroll over it for 10 Hz |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
 | Transmit | TRANSMIT toggles; Esc always returns to receive |
+| CW memory (QMX, CW mode) | F1–F8 or the CW MEM keys (shown in CW mode only); Esc or STOP ends it; WPM sets the speed (scroll for 1 WPM) |
 | Carrier | TUNE, or TRANSMIT in CW mode |
 
 The other VFO is drawn on the scope as a dashed passband; with SPLIT on it
@@ -143,12 +144,18 @@ demodulates it here. What is different from an HPSDR radio:
   (`FT1;`), so keying at the radio itself honours it too. A radio that does
   not take `FT` gets VFO A moved to the transmit frequency for each over
   instead (then only transmit from the panel is split).
-- Transmit keyed at the radio itself — its PTT, a key or paddle — is noticed
-  (`TQ;` is polled ten times a second): the panel shows TX (RADIO), mutes the
+- The radio's state is read ten times a second with one `IF;` (transmitting,
+  RIT, VFO A and mode; older firmware: `TQ;`, `FA;` and `MD;`). Transmit keyed
+  at the radio itself — its PTT, a key or paddle — shows TX (RADIO), mutes the
   receive audio and shows the power and SWR until the radio is released.
-- The meter shows the measured power and SWR while transmitting. The PWR and
-  RF sliders, SPAN and FM do not apply and are greyed out.
-- Needs firmware with the CAT commands above (written against the 1_04_003
+- RIT set on the radio shows as a RIT badge, and the receiver and scope
+  follow it (the LO is read again with `PL;`).
+- If the radio's SWR protection trips, a red banner says so until its RESET
+  is pressed (`SR;` / `SR0;`, firmware 1_04_004 on).
+- The meter shows the measured power and SWR while transmitting. The QMX
+  sets its own RF gain and output power, and has no FM, so the RF and PWR
+  sliders and the FM key are hidden; SPAN is greyed out.
+- Needs firmware with the CAT commands above (written against the 1_04_004
   CAT manual). The user must be allowed to open the serial port
   (`sudo usermod -aG dialout $USER`, then log in again).
 
@@ -157,6 +164,27 @@ default), whether to transmit this computer's microphone, microphone gain,
 I/Q swap, S-meter calibration, the audio routing (a choice of the sound
 devices the system reports) and a CW key. Changes are saved at once;
 changing the port or audio routing reconnects the radio.
+
+**CW memories:** in CW mode, F1–F8 (or the CW MEM keys, which appear in
+CW mode) send a stored
+message with the QMX's own keyer: the text goes to its 80-character buffer
+with `KY`, a part at a time as it empties (`KY;` is polled), so the timing
+is the radio's and long messages never overflow it. Esc or STOP ends the
+message, and the radio shows as TX (RADIO) while it sends. Edit the eight
+messages and your callsign (`{CALL}` in a message) in **RADIO → CW memories…**;
+they are saved as `cw_mem` and `cw_call`. The WPM key sets one speed for the
+QMX's keyer (`KS`, sent at connect and on every change), the memories and
+the CW key below (`keyer_wpm`). The radio's "TS480 compatibility" setting
+for `KY` must be off (the default).
+
+**QMX menu:** **RADIO → QMX menu…** reads the radio's whole configuration
+menu over CAT (`MM` discovery and `ML` lists) and shows each setting with a
+control that fits it: a drop-down for lists, a number box for bytes, a text
+field for numbers and text. **Write to radio** sends only what was changed
+(`MM…=value;`), reads each one back to report what the radio refused, then
+puts them into effect with `MU;`. These settings are stored in the radio's
+EEPROM, hence the explicit button rather than live sliders. Tables such as
+Band config. and actions such as a factory reset are left to the radio.
 
 **S-meter calibration:** feed the QMX a −73 dBm (S9) signal — a signal
 generator, or the QRP Labs XG3 on its S9 setting — tune it into the
@@ -191,15 +219,15 @@ If the desktop picks the QMX as its default sound device, receive audio would
 be played into the radio; choose your speakers and microphone in
 **RADIO → Audio devices…** (or the system sound settings).
 
-This backend has only been run against the simulator in `rigface/sim.py`, which
-was written from the QMX manuals — not yet against a real QMX.
+This backend has only been run against the simulator (`rigface-sim --qmx`),
+which was written from the QMX manuals — not yet against a real QMX.
 
 # Requirements
 
     sudo apt install g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
     make                 # build/rigface and build/rigface-sim
     ./build/rigface --demo
-    make test            # rigctld protocol and DSP tests (no display needed)
+    make test            # rigctld, DSP, keyer and QMX CAT tests (no display needed)
     make check           # that, and a smoke test against the simulator (needs a display)
     sudo make install    # /usr/local/bin; PREFIX= and DESTDIR= as usual
     make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
@@ -221,9 +249,13 @@ This is beta software, expect things to be broken!
 
 A real power/SWR readout on HPSDR radios — there the meter shows the drive
 setting while transmitting. The CW key on a serial adapter keys only a QMX,
-and there is no keyboard-to-CW (`KY`) or USB HID paddle input yet. Split
-always transmits in the receive VFO's mode. The S-meter calibration is a
-nominal constant on HPSDR radios (`smeter_cal`); only the QMX has the
-calibrate button. On the QMX: RIT. The QMX's
-`FT`, `TQ` and `MD6` handling is written from the CAT manual and tried only
-against the simulator.
+and there is no free keyboard-to-CW typing or USB HID paddle input yet (the
+QMX's CW memories use `KY`). Split always transmits in the receive VFO's
+mode. The S-meter calibration is a nominal constant on HPSDR radios
+(`smeter_cal`); only the QMX has the calibrate button. On the QMX: setting
+RIT from the panel (RIT set on the radio is followed), and `TA` tone
+steering, which is for programs that make their own FSK tones (WSJT-X's
+audio goes to the QMX's DIGI mode instead). The QMX's `FT`, `IF`, `KY`,
+`SR`, `MM` and `MD6` handling is written from the CAT manual and tried only
+against the simulator; the manual names no way to stop a `KY` message
+outside TS-480 mode, so STOP sends `RX;`.
