@@ -3,9 +3,16 @@
 A Linux Desktop GTK4 GUI for SDR transceivers: big frequency readout,  
 S-meter, spectrum scope with waterfall, band/mode/filter keys.
 
-![Rigface receiving an SSB signal on 40 m](docs/screenshot.png)
+![Rigface receiving an SSB signal on 40m](docs/screenshot.png)
+Rigface receiving an SSB signal on 40m	
+
 
 *`rigface --demo`: the simulated HF band, tuned to an SSB station on 40 m.*
+
+![Rigface receiving an CW signal on 20 m](docs/screenshot2.png)
+Rigface receiving an CW signal on 20 m	
+
+
 
 Thus far two radios are supported:
 
@@ -26,7 +33,8 @@ Thus far two radios are supported:
 | Jump to a signal | click it on the scope or waterfall |
 | Set the other VFO / split TX frequency | right-click on the scope or waterfall |
 | Enter a frequency | type it and press Enter (`7.1` or `14074` = MHz / kHz) |
-| Band | band keys; each band remembers its last frequency and mode |
+| Band | band keys; each band remembers its last frequency, mode and RF gain |
+| Tune to a spotted station | click its flag along the top of the scope |
 | Filter / AGC / NB / NR / ANF / APF / step / span | FUNC keys cycle through the choices |
 | Filter width | drag an edge of the shaded passband on the scope |
 | IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
@@ -92,6 +100,52 @@ responding. Settings are saved to `~/.config/rigface/config.json` on
 exit; that file also holds a few things with no on-screen control:
 `iq_swap` (set true if the sidebands come out reversed), `mic_gain`, and
 the rig control port (below).
+
+### Transmit meter and monitor (HPSDR)
+
+While transmitting on a Radioberry or other HPSDR radio the meter shows two
+bars. **DRV** is the RF drive out of the radio: the peak of the I/Q envelope
+sent to the DAC times the PWR setting, as a share of full drive into a
+full-scale DAC, with a white tick holding the recent peak. It turns amber
+from 80 % and red from 95 %, which is where an external linear (or a QRP amp
+on a Radioberry) is most likely to flat-top: if the amp's output stops rising
+while DRV still does, back PWR off. **ALC** is how far the transmit ALC cut
+the microphone gain to keep the peaks under 0.9 of full scale, 0–20 dB; a
+few dB on voice peaks is normal, red from 6 dB means the voice is being
+compressed hard (MIC HOT): lower `mic_gain`. Radios that report their
+forward and reflected power sensors (a Hermes or Hermes-Lite) show them
+under the bars as a share of the sensor's range; a Radioberry has none.
+
+Under the meter, **TX MONITOR** is the spectrum of what is being sent,
+±6 kHz around the carrier with a held peak trace: splatter from overdriven
+audio shows as skirts outside the 3 kHz voice band.
+
+### Spots: POTA and DX clusters
+
+**RADIO → Spots…** turns on the POTA feed (activators, polled every minute
+from api.pota.app) and/or a telnet DX cluster (`host:port`, logged in with
+your callsign). Spots in the scope's span are drawn as flags along its top
+edge, green for parks and amber for cluster spots; hover over one for the
+park or comment and its age, click it to tune there in the spot's mode
+(SSB is LSB below 10 MHz, except 60 m). Cluster spots are forgotten after
+15 minutes (`spots_age`); POTA spots stay as long as the feed lists them.
+Both are off until turned on, and a failing feed says why on the status
+line. Config keys: `spots_pota`, `spots_cluster`, `spots_call`, `spots_age`.
+
+### Per-band RF gain and transverters
+
+The RF knob (the HPSDR's preamp / attenuator gain, −12 to +48 dB; shown as
+`ATT` below 0 dB) is remembered per band: set 40 m to −6 dB for the evening
+and 10 m to +35 dB, and each comes back with its band, however you got
+there (band key, typed frequency, a spot, rigctld). Stored as `band_rf`.
+
+**RADIO → Transverters…** sets up to four transverters: a key name, the
+band they cover and their LO (low-side, so RF = IF + LO). A 2 m transverter
+with a 116 MHz LO covering 144–148 MHz gets a **2m** band key; on it the
+radio tunes 28–32 MHz while the readout, scope, band plan, spots and rigctld
+all show the real frequency (144.200.000), and an **XVTR** badge shows the IF.
+Tuning stops at the transverter's band edges. Turn TX off for a receive-only
+converter and the panel will not transmit there. Stored as `xvtr`.
 
 **RADIO → Audio devices…** chooses the speaker and microphone from the
 devices PipeWire, PulseAudio or ALSA report (stored as GStreamer element
@@ -257,8 +311,10 @@ to it. A third radio is another such class plus a line in `Panel.connect`.
 
 This is beta software, expect things to be broken!
 
-A real power/SWR readout on HPSDR radios — there the meter shows the drive
-setting while transmitting. The CW key on a serial adapter keys only a QMX,
+A calibrated power/SWR readout in watts on HPSDR radios — their sensors are
+shown raw, as a share of full scale, and the DRV bar is computed from what is
+sent. Transverters with high-side LOs (an inverted IF), and per-band PWR for
+them. DX cluster spots are not filtered by band or spotter continent. The CW key on a serial adapter keys only a QMX,
 and there is no free keyboard-to-CW typing or USB HID paddle input yet (the
 QMX's CW memories use `KY`). Split always transmits in the receive VFO's
 mode. The S-meter calibration is a nominal constant on HPSDR radios

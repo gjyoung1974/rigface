@@ -60,7 +60,12 @@ public:
     void tx_push(const std::vector<uint8_t> &data);
     void tx_clear() override;
 
+    std::optional<TxMonitor> tx_monitor(bool with_spectrum) const override;
+
     std::atomic<int> lost{0};              // receive packets missed
+    /// The 12-bit telemetry ADCs the radio reports in its C&C bytes (AIN1
+    /// forward, AIN2 reverse, AIN5 exciter power); -1 until one arrives.
+    std::atomic<int> fwd_adc{-1}, rev_adc{-1}, exciter_adc{-1};
 
 private:
     void run();
@@ -69,6 +74,7 @@ private:
     void send_ep2();
     void send_stop();
     void start_stream();
+    void read_cc(const uint8_t *c);        // C0..C4 of one received frame
 
     dsp::Transmitter txdsp_;
     std::string addr_;

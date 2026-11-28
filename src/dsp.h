@@ -225,8 +225,15 @@ private:
 };
 
 /// Microphone audio (48 kHz float) -> packed Protocol-1 TX samples.
+///
+/// It also keeps what an operator driving an external amplifier wants to see:
+/// how hard the DAC is driven (the I/Q envelope's peak) and how far the ALC
+/// pulled the microphone gain back, and the last NFFT samples it produced for
+/// a spectrum of the transmitted signal.
 class Transmitter {
 public:
+    static constexpr double CEILING = 0.9;  // the ALC's limit, of DAC full scale
+
     Transmitter();
     void set_mode(Mode mode);
     Mode mode() const;
@@ -235,13 +242,27 @@ public:
     /// 8 bytes per sample: L, R, I, Q as big-endian int16.
     std::vector<uint8_t> process(const float *mic, size_t n);
 
+    // Telemetry of the last block, from any thread.
+    std::atomic<double> peak{0.0};          // envelope peak, of DAC full scale (0..CEILING)
+    std::atomic<double> alc_db{0.0};        // gain reduction by the ALC, dB (0 = none)
+
+    /// Record samples sent other than through process() (the TUNE carrier).
+    void monitor(const cfloat *iq, size_t n);
+    /// Power spectrum of the last NFFT samples sent, linear, DC centred, 1.0 =
+    /// a full-scale carrier; 48 kHz wide. Any thread.
+    std::vector<float> spectrum() const;
+
 private:
+    void record(const cfloat *iq, size_t n);   // under lock_
+
     mutable std::mutex lock_;
     Mode mode_ = Mode::USB;
     std::shared_ptr<const Taps> taps_;
     std::vector<cfloat> tail_;
     double env_ = 0.1;
     double phase_ = 0.0;
+    std::vector<cfloat> ring_;              // the last NFFT samples sent
+    size_t ring_pos_ = 0;
 };
 
 }  // namespace rigface::dsp

@@ -63,6 +63,19 @@ struct Caps {
     bool has_mode(Mode m) const;
 };
 
+/// What the transmitter is sending, as the program generates it (HPSDR): for
+/// a TX meter and a spectrum of the transmitted signal.
+struct TxMonitor {
+    double peak = 0.0;             // I/Q envelope peak, of DAC full scale
+    double alc_db = 0.0;           // gain reduction by the ALC, dB
+    double drive = 0.0;            // the drive level setting, 0..1
+    /// The radio's own forward / reverse power sensors, 0..1 of their full
+    /// scale; NaN if it does not report them (a Radioberry has none).
+    double fwd_sensor = NAN, rev_sensor = NAN;
+    std::vector<float> spectrum;   // linear power, DC centred, `rate` Hz wide
+    int rate = 48000;
+};
+
 /// 'qmx', 'qmx:/dev/ttyACM0' or a serial device path -> {qmx = true, tty or ""};
 /// anything else is the network address of an HPSDR radio.
 struct RadioAddr {
@@ -130,6 +143,9 @@ public:
     /// Key down / up from a CW key read by this program (keyer::Paddle), from
     /// any thread; false if this radio cannot be keyed that way, or not now.
     virtual bool cw_key(bool) { return false; }
+    /// What is being transmitted, if this radio's transmit signal is made
+    /// here (HPSDR); with_spectrum: compute the spectrum too. GUI thread.
+    virtual std::optional<TxMonitor> tx_monitor(bool /*with_spectrum*/) const { return std::nullopt; }
     virtual void tx_clear() = 0;
     virtual void close() = 0;
 

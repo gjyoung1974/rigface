@@ -113,3 +113,5 @@ window.settings button.key { padding: 3px 16px; }
 .alarmtext { color: #ffffff; font-weight: 800; font-size: 13px; letter-spacing: 1px; }
 .menuhead { font-size: 13px; font-weight: 800; letter-spacing: 1px; color: #6fb2ff; }
 .menusub { font-size: 12px; font-weight: 700; color: #9fb6d4; }
+.hint.error { color: #ff7a6a; }
+button.key.xvtr { color: #ffc36a; }

@@ -2,7 +2,9 @@
 // no display, sound or radio needed.
 //
 //   make test
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -356,8 +358,54 @@ void test_find_peak()
 
 }  // namespace
 
+void test_tx_telemetry()
+{
+    // a quiet tone with little gain (0.05 x 2 = 0.1 of full scale): no ALC; loud with lots of gain: the ALC
+    // holds the peak at the ceiling and says by how much it cut the gain
+    auto run = [](double level, double gain, Mode m = Mode::USB) {
+        std::vector<float> tone(4800);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = float(level * std::sin(2 * M_PI * 1000.0 * double(i) / FS));
+        auto tx = std::make_unique<Transmitter>();
+        tx->set_mode(m);
+        tx->mic_gain = gain;
+        for (int r = 0; r < 4; ++r)
+            tx->process(tone.data(), tone.size());
+        return tx;
+    };
+    auto quiet = run(0.05, 2.0);
+    std::printf("     quiet: peak %.3f, ALC %.1f dB\n", quiet->peak.load(), quiet->alc_db.load());
+    check("TX telemetry: no ALC on a quiet signal", quiet->alc_db < 0.01 && quiet->peak > 0.09 && quiet->peak < 0.11);
+    auto loud = run(0.5, 8.0);
+    std::printf("     loud: peak %.3f, ALC %.1f dB\n", loud->peak.load(), loud->alc_db.load());
+    check("TX telemetry: ALC holds the ceiling and reports the cut",
+          loud->peak > 0.85 && loud->peak <= Transmitter::CEILING + 0.01
+              && loud->alc_db > 12.0 && loud->alc_db < 14.0);      // 0.5 x 8 = 4.0 held to 0.9: 13 dB
+    auto digi = run(0.05, 8.0, Mode::DIGI);
+    check("TX telemetry: DIGI sends the level as given", digi->alc_db < 0.01 && digi->peak < 0.12);
+
+    // the monitor: an upper-sideband 1 kHz tone shows at +1 kHz, nothing at -1 kHz
+    const std::vector<float> p = quiet->spectrum();
+    const double bin = double(FS) / NFFT;
+    auto at = [&](double hz) {
+        const long i = std::lround(hz / bin) + NFFT / 2;
+        return 10 * std::log10(std::max({p[size_t(i - 1)], p[size_t(i)], p[size_t(i + 1)]}) + 1e-20);
+    };
+    std::printf("     monitor: +1 kHz %.1f dBFS, -1 kHz %.1f dBFS\n", at(1000), at(-1000));
+    check("TX monitor: the tone on its own sideband", at(1000) > -22 && at(1000) < -19 && at(-1000) < at(1000) - 40);
+
+    // the TUNE carrier goes through monitor(): full peak, no ALC, at DC
+    Transmitter carrier;
+    std::vector<cfloat> c(NFFT, cfloat(0.9f, 0.0f));
+    carrier.monitor(c.data(), c.size());
+    const std::vector<float> pc = carrier.spectrum();
+    check("TX monitor: a carrier", std::fabs(carrier.peak - 0.9) < 1e-3 && carrier.alc_db == 0.0
+                                       && std::fabs(10 * std::log10(pc[NFFT / 2]) - 20 * std::log10(0.9)) < 0.5);
+}
+
 int main()
 {
+    test_tx_telemetry();
     test_blanker();
     test_noise_reduction();
     test_receiver_paths();

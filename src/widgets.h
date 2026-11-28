@@ -65,12 +65,56 @@ public:
     double po = 0.0;                       // 0..1 while transmitting
     double po_max = 0.0;                   // watts at full scale, or 0 for a % scale
     std::optional<std::string> po_text;    // readout, when the radio measures its power
+    /// While transmitting, two bars instead of PO, for a transmit signal made
+    /// here (HPSDR): DRV, the RF drive out of the radio (the DAC's envelope
+    /// peak x the drive level, 0..1), and ALC, the gain reduction in dB.
+    struct Drive {
+        double drv = 0.0, drv_peak = 0.0;  // drv_peak: held, falling slowly
+        double alc_db = 0.0;
+        std::optional<std::string> text;   // under the bars (sensor readings)
+    };
+    std::optional<Drive> drive;
+    static constexpr double ALC_FULL = 20.0;       // dB at the end of the ALC bar
+    static constexpr double DRV_WARN = 0.8;        // DRV from here on is amber, ...
+    static constexpr double ALC_WARN = 6.0;        // ... and ALC from here on, red
     void queue_draw() { gtk_widget_queue_draw(widget); }
 
     static std::string s_text(double dbm);
 
 private:
     void draw(cairo_t *cr, int w, int h);
+    void draw_drive(cairo_t *cr, int w, int h);
+};
+
+/// The transmitted signal's spectrum, a few kHz either side of the carrier:
+/// shows splatter from overdrive and how much of the voice band is used.
+class TxScope {
+public:
+    TxScope();
+    TxScope(const TxScope &) = delete;
+
+    GtkWidget *widget;
+    double span = 12000.0;                 // Hz shown, centred on the carrier
+    bool live = false;                     // transmitting; else the trace fades out
+    /// Feed one power spectrum (linear, DC centred, `rate` Hz wide; 1.0 = full scale).
+    void push(const std::vector<float> &power, int rate);
+    void clear();
+    std::optional<std::vector<double>> db; // the trace across the span, dBFS
+    void queue_draw() { gtk_widget_queue_draw(widget); }
+
+    static constexpr int COLS = 240;
+
+private:
+    void draw(cairo_t *cr, int w, int h);
+    std::optional<std::vector<double>> peak_;
+};
+
+/// A station spotted on a DX cluster or POTA, drawn as a flag on the scope.
+struct ScopeSpot {
+    double freq;                           // Hz
+    std::string call;
+    std::string info;                      // shown while the pointer is over it
+    bool pota = false;                     // a park activation (drawn green)
 };
 
 /// One stretch of the band plan drawn under the scope. BAND is a whole band
@@ -109,6 +153,12 @@ public:
     std::function<void(double lo, double hi, bool shift)> on_passband;
     std::function<void()> on_passband_reset;
     std::vector<PlanSegment> band_plan;    // edges and sub-bands, any order
+    /// Spotted stations: flags along the top of the spectrum. Clicking one
+    /// calls on_spot with its index.
+    std::vector<ScopeSpot> spots;
+    std::function<void(size_t index)> on_spot;
+    /// The flag under (x, y), from the last draw.
+    std::optional<size_t> spot_at(double x, double y) const;
     /// CW: the pitch in Hz, and a dashed zero-beat marker where a signal
     /// makes that tone (the dial: it reads the carrier). Empty: not CW.
     std::optional<int> cw_pitch;
@@ -139,7 +189,7 @@ public:
     double hz_per_px() const;
 
 private:
-    enum class Grab { PAN, LO, HI, SHIFT };
+    enum class Grab { PAN, LO, HI, SHIFT, SPOT };
     Grab grab_at(double x, double y) const;
     void draw(cairo_t *cr, int w, int h);
 
@@ -155,13 +205,19 @@ private:
     std::vector<uint32_t> lut_;
     std::vector<uint32_t> wf_;             // WF_ROWS x BINS, newest row first
     struct Drag {
-        double x;
+        double x, y;
         int64_t center;
         bool moved;
         Grab grab;
         double lo, hi;                     // the passband when the drag began
     };
     std::optional<Drag> drag_;
+    struct Flag {
+        double x0, y0, x1, y1;
+        size_t index;
+    };
+    std::vector<Flag> flags_;              // where the spots were drawn
+    void draw_spots(cairo_t *cr, int w, int spec_h);
 };
 
 }  // namespace rigface

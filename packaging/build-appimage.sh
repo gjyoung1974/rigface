@@ -72,7 +72,16 @@ cp "$PIXBUF_MODDIR"/*.so "$LOADERS/" 2>/dev/null || true
 QUERY="$(pkg-config --variable=gdk_pixbuf_query_loaders gdk-pixbuf-2.0 2>/dev/null || true)"
 [ -x "${QUERY:-/nonexistent}" ] || QUERY="$(command -v gdk-pixbuf-query-loaders || ls /usr/lib/*/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders 2>/dev/null | head -1)"
 cp "$QUERY" "$APPDIR/usr/bin/gdk-pixbuf-query-loaders"
-mkdir -p "$APPDIR/usr/lib/gio/modules"   # empty: keeps GIO from loading the host's modules
+# GIO modules: only the TLS backend (glib-networking), for the POTA spots feed
+# over HTTPS; the directory also keeps GIO from loading the host's modules.
+GIO_MODDIR="$APPDIR/usr/lib/gio/modules"
+mkdir -p "$GIO_MODDIR"
+TLS_MODULE="$(pkg-config --variable=giomoduledir gio-2.0)/libgiognutls.so"
+if [ -f "$TLS_MODULE" ]; then
+  cp -L "$TLS_MODULE" "$GIO_MODDIR/"
+else
+  echo "warning: $TLS_MODULE not found (install glib-networking): no POTA spots in this AppImage" >&2
+fi
 
 # --- Icons: the symbolic Adwaita set GTK's widgets use, and rigface's own.
 mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
@@ -116,7 +125,7 @@ deploy_deps() {  # copy the shared libraries the ELF file $1 needs into usr/lib
   done <<<"$listing"
 }
 
-for f in "$APPDIR"/usr/bin/* "$APPDIR"/usr/libexec/* "$APPDIR"/usr/lib/gstreamer-1.0/*.so "$LOADERS"/*.so; do
+for f in "$APPDIR"/usr/bin/* "$APPDIR"/usr/libexec/* "$APPDIR"/usr/lib/gstreamer-1.0/*.so "$LOADERS"/*.so "$GIO_MODDIR"/*.so; do
   is_elf "$f" && deploy_deps "$f"
 done
 
@@ -133,6 +142,7 @@ set_rpath '$ORIGIN/../lib' "$APPDIR"/usr/bin/* "$APPDIR"/usr/libexec/*
 set_rpath '$ORIGIN' "$APPDIR"/usr/lib/*.so*
 set_rpath '$ORIGIN/..' "$APPDIR"/usr/lib/gstreamer-1.0/*.so
 set_rpath '$ORIGIN/../../..' "$LOADERS"/*.so
+set_rpath '$ORIGIN/../..' "$GIO_MODDIR"/*.so
 
 # --- AppDir entry points.
 ln -sf "usr/share/applications/$ID.desktop" "$APPDIR/$ID.desktop"
