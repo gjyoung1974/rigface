@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="panel">#1b1d21</color>
+    <color name="icon_background">#14171b</color>
+
+    <!-- the panel draws everything itself: this is what shows before it does -->
+    <style name="Theme.Rigface" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/panel</item>
+        <item name="android:statusBarColor">@color/panel</item>
+        <item name="android:navigationBarColor">@color/panel</item>
+    </style>
+</resources>
