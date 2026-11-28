@@ -18,10 +18,12 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -91,7 +93,15 @@ fun Label(
 
 enum class KeyKind { Normal, Transmit, Tune, Transverter }
 
-/** A front panel key: one line, or a small caption over a value (the FUNC keys). */
+/**
+ * A front panel key: one line, or a small caption over a value (the FUNC keys).
+ *
+ * Two keys that look the same are equal, whatever their actions, so that a
+ * key is composed again only when it changes on screen (the panel's state
+ * changes with every step of the dial). An action must therefore depend on
+ * nothing but what its key shows and where it is.
+ */
+@Immutable
 class KeySpec(
     val label: String,
     val cap: String? = null,
@@ -99,7 +109,13 @@ class KeySpec(
     val kind: KeyKind = KeyKind.Normal,
     val enabled: Boolean = true,
     val action: () -> Unit,
-)
+) {
+    override fun equals(other: Any?) = other is KeySpec && label == other.label && cap == other.cap
+        && on == other.on && kind == other.kind && enabled == other.enabled
+
+    override fun hashCode() = ((((label.hashCode() * 31) + cap.hashCode()) * 31 + on.hashCode()) * 31
+        + kind.hashCode()) * 31 + enabled.hashCode()
+}
 
 @Composable
 fun Key(spec: KeySpec, modifier: Modifier = Modifier) {
@@ -118,6 +134,9 @@ fun Key(spec: KeySpec, modifier: Modifier = Modifier) {
             .clip(shape)
             .background(Brush.verticalGradient(colors))
             .border(1.dp, Colors.edge, shape)
+            // not for the keyboard's focus (as on the desktop): Enter or Space on
+            // a hardware keyboard must never press TRANSMIT because it was last touched
+            .focusProperties { canFocus = false }
             .clickable(enabled = spec.enabled, onClick = spec.action)
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.Center,

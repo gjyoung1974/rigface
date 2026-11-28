@@ -12,29 +12,43 @@ waterfall, receive audio opening, tuning by tapping and dragging the scope and
 the digits, the frequency keypad, mode and band keys, the RADIO sheet, and the
 local network prompt.
 
+## Tried on hardware
+
+A Pixel 10a (Android 17) with a QMX for 20 to 10 m (firmware 1.04.009) on its
+USB port, receive only. `python3 tests/hw_android.py` repeats it over adb.
+
+- [x] **QMX USB IDs**: vendor 0x0483, product 0xA34C, "QMX Transceiver", as
+      `QmxUsb.kt` and `res/xml/usb_devices.xml` have them. Android asks once
+      whether Rigface may use it.
+- [x] **The QMX's CAT port over the USB host API**: it connects on launch
+      and reads the firmware version and frequency with no line coding set.
+      This QMX shows one serial port (interfaces 0 and 1), then its sound
+      card. A QMX showing more than one serial port is still untried.
+- [x] **Control**: tuning, the band and mode keys, SPLIT, a typed frequency.
+      A band the radio does not cover is refused: the VFO goes back to where
+      it was, the status line says so and the key goes off (`on_panel` in
+      `src/core.cpp`). This QMX answers a frequency it does not cover by
+      going to 14.200.000.
+- [x] **CAT and audio at once**: Android gives the app the CDC interface and
+      the same device's sound card together. The I/Q arrives unprocessed, in
+      stereo, at 48 kHz, with no dropouts in a 30 s run.
+- [x] **Speed**: a release build takes a little over half of one core, with
+      1 frame in 300 late. The scope's trace is drawn as triangles (as a
+      path it was filled on the CPU, and three frames in four were late).
+      A debug build is much slower: measure the release.
+- [x] **A hardware keyboard**, by key events over adb: the arrows tune,
+      digits and Enter type a frequency, and Enter or Space never press a
+      key on the screen (the keys take no focus). F1..F8 are untried.
+
 ## To verify on hardware
 
-Written and compiling, never run on a real device or against a real radio.
+Written and compiling, never run against a real radio.
 
-- [ ] **Any real phone or tablet at all**: speed (the scope is drawn on the
-      main thread, 30 times a second), sound without gaps, battery.
-- [ ] **QMX USB IDs.** The app looks for vendor 0x0483, product 0xA34C
-      (`QmxUsb.kt`, and `res/xml/usb_devices.xml` for "open Rigface when it
-      is plugged in"), or any device whose product name contains "QMX". Check
-      against a real QMX.
-- [ ] **The QMX's CAT port over the USB host API.** `QmxUsb.kt` claims the
-      lowest CDC data interface, clears DTR and RTS (the QMX can key from
-      them), sets no line coding, and carries the bytes to the core over a
-      socket pair. Untried: whether the QMX wants line coding set first, and
-      a QMX showing more than one serial port.
+- [ ] **Sound**: the receiver was playing to the speaker, but nobody has
+      said how it sounds. Headphones and Bluetooth are untried, and battery
+      use is unmeasured.
+- [ ] **A tablet**, and a phone slower than this one.
 - [ ] **Unplugging and replugging** the radio while connected.
-- [ ] **Audio routing with a QMX.** I/Q in from the radio's sound card and
-      the receiver out through the speaker, headphones or Bluetooth
-      (`Platform.audioDevice` picks the devices, `audio_android.cpp` opens
-      them with AAudio). Whether Android gives the app both USB audio and the
-      CDC interface of the same device at once is the first thing to find
-      out; whether the I/Q arrives unprocessed and in stereo at 48 kHz is the
-      second.
 - [ ] **Voice transmit**: the device's microphone in, the radio out.
 - [ ] **CW**: TUNE, the F1..F8 memories and the speed key on a real QMX.
 - [ ] **HPSDR on a real network**: search (broadcast on Wi-Fi), receive,
@@ -43,7 +57,6 @@ Written and compiling, never run on a real device or against a real radio.
       and that nothing is asked on Android 16 and earlier.
 - [ ] **Spots**: POTA and a DX cluster. The code is there and the settings
       save; no spot has been seen arriving.
-- [ ] **A hardware keyboard**: digits, Enter, arrows, F1..F8 (`MainActivity`).
 - [ ] **Background and foreground**: transmit drops when the app leaves the
       screen, and audio comes back when it returns.
 
@@ -88,6 +101,12 @@ On the desktop, not on Android.
       them): see `gradle/libs.versions.toml`.
 
 ## Smaller things
+
+- [ ] `am start -S` (and so any kill) loses what changed since the app was
+      last in the background: the settings are saved only then.
+- [ ] A hardware keyboard does nothing in the frequency keypad.
+- [ ] The scope's trace falls back to a path on Android 9, which draws no
+      triangles on a view's canvas: slow there.
 
 - [ ] The DX cluster client in `spot_feed_android.cpp` is a copy of the one
       in `ios/Platform/spot_feed_apple.mm`; it could be one file for both.

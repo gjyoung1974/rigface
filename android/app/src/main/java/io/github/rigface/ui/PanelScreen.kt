@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.rigface.Band
 import io.github.rigface.Panel
 import io.github.rigface.PanelState
 import kotlin.math.roundToInt
@@ -75,9 +78,10 @@ fun PanelScreen(radioSheet: Boolean) {
                         Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        BandKeys(s); ModeKeys(s); FuncKeys(s); ScopeKeys(s); CwKeys(s); Knobs(s)
+                        BandKeys(s.bands, s.band); ModeKeys(s.modes, s.mode, s.split); FuncKeys(s); ScopeKeys(s)
+                        CwKeys(s); Knobs(s)
                     }
-                    TransmitKeys(s)
+                    TransmitKeys(s.txKey)
                 }
             }
         } else {
@@ -88,13 +92,13 @@ fun PanelScreen(radioSheet: Boolean) {
                 if (wide) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            BandKeys(s); ModeKeys(s); FuncKeys(s)
+                            BandKeys(s.bands, s.band); ModeKeys(s.modes, s.mode, s.split); FuncKeys(s)
                         }
                         Column(
                             Modifier.width(min(430.dp, width * 0.36f)),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ScopeKeys(s); CwKeys(s); Knobs(s); TransmitKeys(s)
+                            ScopeKeys(s); CwKeys(s); Knobs(s); TransmitKeys(s.txKey)
                         }
                     }
                 } else {
@@ -103,9 +107,10 @@ fun PanelScreen(radioSheet: Boolean) {
                         Modifier.height(min(430.dp, height * 0.42f)).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        BandKeys(s); ModeKeys(s); FuncKeys(s); ScopeKeys(s); CwKeys(s); Knobs(s)
+                        BandKeys(s.bands, s.band); ModeKeys(s.modes, s.mode, s.split); FuncKeys(s); ScopeKeys(s)
+                        CwKeys(s); Knobs(s)
                     }
-                    TransmitKeys(s)
+                    TransmitKeys(s.txKey)
                 }
             }
         }
@@ -167,7 +172,8 @@ private fun VfoColumn(s: PanelState, modifier: Modifier, keypad: () -> Unit) {
         }
         Label(
             "FREQ ⌨", 11.dp, hex(0x9fb6d4),
-            Modifier.clip(RoundedCornerShape(4.dp)).background(hex(0x18202b)).clickable(onClick = keypad)
+            Modifier.clip(RoundedCornerShape(4.dp)).background(hex(0x18202b))
+                .focusProperties { canFocus = false }.clickable(onClick = keypad)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
@@ -176,7 +182,10 @@ private fun VfoColumn(s: PanelState, modifier: Modifier, keypad: () -> Unit) {
 /** The badges along the top of the screen. */
 @Composable
 private fun Badges(s: PanelState) {
-    val m = Panel.meters
+    // the meters change thirty times a second: follow only what is shown here
+    val rit by remember { derivedStateOf { Panel.meters.rit } }
+    val overflow by remember { derivedStateOf { Panel.meters.overflow } }
+    val clock by remember { derivedStateOf { Panel.meters.clock } }
     Row(Modifier.height(24.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).clipToBounds().horizontalScroll(rememberScrollState()),
@@ -189,23 +198,24 @@ private fun Badges(s: PanelState) {
             Badge("AGC ${s.agc}")
             if (s.gain.isNotEmpty()) Badge(s.gain)
             if (s.split) Badge("SPLIT", BadgeKind.Warn)
-            m.rit?.let { Badge(it, BadgeKind.Warn) }
+            rit?.let { Badge(it, BadgeKind.Warn) }
             Badge(if (s.nb > 0) "NB${s.nb}" else "NB", if (s.nb > 0) BadgeKind.Plain else BadgeKind.Off)
             Badge(if (s.nr > 0) "NR${s.nr}" else "NR", if (s.nr > 0) BadgeKind.Plain else BadgeKind.Off)
             Badge("ANF", if (s.anfLive) BadgeKind.Plain else BadgeKind.Off)
             if (s.cw) Badge("APF", if (s.apfLive) BadgeKind.Plain else BadgeKind.Off)
-            if (m.overflow) Badge("OVF", BadgeKind.Tx)
+            if (overflow) Badge("OVF", BadgeKind.Tx)
         }
-        Label(m.clock, 12.dp, hex(0x8fa3bb), Modifier.padding(start = 6.dp), weight = FontWeight.SemiBold, mono = true)
+        Label(clock, 12.dp, hex(0x8fa3bb), Modifier.padding(start = 6.dp), weight = FontWeight.SemiBold, mono = true)
     }
 }
 
 /** The strip along the top: the name, what the radio is doing, the RADIO key. */
 @Composable
 private fun Bezel(radio: () -> Unit) {
+    val status by remember { derivedStateOf { Panel.meters.status } }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Label("RIGFACE", 15.dp, hex(0xc9d3df), weight = FontWeight.Black, spacing = 3.dp)
-        Label(Panel.meters.status, 12.dp, Colors.dim, Modifier.weight(1f), weight = FontWeight.Normal, lines = 2)
+        Label(status, 12.dp, Colors.dim, Modifier.weight(1f), weight = FontWeight.Normal, lines = 2)
         Key("RADIO", Modifier.width(96.dp), action = radio)
     }
 }
@@ -213,7 +223,8 @@ private fun Bezel(radio: () -> Unit) {
 /** The SWR trip: transmit is locked out until it is reset. */
 @Composable
 private fun SwrBanner() {
-    if (!Panel.meters.swrLocked) return
+    val locked by remember { derivedStateOf { Panel.meters.swrLocked } }
+    if (!locked) return
     Row(
         Modifier.clip(RoundedCornerShape(5.dp)).background(hex(0xb01818)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -227,19 +238,19 @@ private fun SwrBanner() {
 // ---- the keys
 
 @Composable
-private fun BandKeys(s: PanelState) {
-    KeyRows("BAND", s.bands.map { band ->
-        KeySpec(band.name, on = band.name == s.band, enabled = band.usable,
+private fun BandKeys(bands: List<Band>, lit: String) {
+    KeyRows("BAND", bands.map { band ->
+        KeySpec(band.name, on = band.name == lit, enabled = band.usable,
                 kind = if (band.transverter) KeyKind.Transverter else KeyKind.Normal) { Panel.selectBand(band.name) }
     })
 }
 
 @Composable
-private fun ModeKeys(s: PanelState) {
-    KeyRows("MODE", s.modes.map { mode -> KeySpec(mode, on = mode == s.mode) { Panel.selectMode(mode) } } + listOf(
+private fun ModeKeys(modes: List<String>, lit: String, split: Boolean) {
+    KeyRows("MODE", modes.map { mode -> KeySpec(mode, on = mode == lit) { Panel.selectMode(mode) } } + listOf(
         KeySpec("A/B") { Panel.swapVfo() },
         KeySpec("A=B") { Panel.copyVfo() },
-        KeySpec("SPLIT", on = s.split) { Panel.toggleSplit() },
+        KeySpec("SPLIT", on = split) { Panel.toggleSplit() },
     ), minWidth = 50.dp)
 }
 
@@ -310,11 +321,11 @@ private fun Knob(caption: String, value: Int, range: IntRange, set: (Int) -> Uni
 }
 
 @Composable
-private fun TransmitKeys(s: PanelState) {
+private fun TransmitKeys(txKey: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Key(KeySpec("TUNE", on = s.txKey == 2, kind = KeyKind.Tune) { Panel.setTransmit(s.txKey != 2, true) },
+        Key(KeySpec("TUNE", on = txKey == 2, kind = KeyKind.Tune) { Panel.setTransmit(txKey != 2, true) },
             Modifier.weight(1f))
-        Key(KeySpec("TRANSMIT", on = s.txKey == 1, kind = KeyKind.Transmit) { Panel.setTransmit(s.txKey != 1, false) },
+        Key(KeySpec("TRANSMIT", on = txKey == 1, kind = KeyKind.Transmit) { Panel.setTransmit(txKey != 1, false) },
             Modifier.weight(1f))
     }
 }

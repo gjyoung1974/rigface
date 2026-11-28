@@ -397,6 +397,13 @@ private:
     void update_tx();                      // `muted` and the display, from tx_on and ext_tx
     void on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> freq,
                   std::optional<Mode> mode);
+    // A band key just pressed. A radio that comes back on another band has
+    // refused this one (a QMX built for other bands): the VFO goes back to
+    // what it was, and the key is off until another radio is connected.
+    std::string band_try_;
+    Json band_try_vfo_;
+    double band_try_until_ = 0.0;
+    std::vector<std::string> refused_bands_;
     void on_iq(int rate, std::vector<cfloat> &&iq);            // radio's thread
     void dsp_loop();                                           // DSP thread
     void on_mic(const float *samples, size_t n);               // audio thread
