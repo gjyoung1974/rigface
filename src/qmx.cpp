@@ -528,18 +528,19 @@ void QmxRadio::stop_cw()
     cw_stop_ = true;
 }
 
-/// Hand queued text to the radio as its buffer empties. KY; says 2 when the
-/// radio is idle, 0 while sending with at least a quarter of the buffer free,
-/// 1 when it is fuller than that.
+/// Hand queued text to the radio a word at a time, the next just before
+/// the radio should be done with the last. Nothing stops the radio sending
+/// what it has been given (firmware 1_04_009 ignores RX;, KD0;, TQ0; and
+/// "KY ;" and refuses MD while it sends), so the less it holds the sooner
+/// STOP takes effect. KY; says 2 when the radio is idle, 0 while sending with
+/// at least a quarter of the buffer free, 1 when it is fuller than that.
 void QmxRadio::feed_cw(double now)
 {
+    constexpr size_t CHUNK = 12;           // characters at most
+    constexpr double LEAD = 0.3;           // seconds before the radio runs out
     t_ky_ = now;
-    if (cw_stop_.exchange(false)) {
-        // the manual names no abort for KY outside TS-480 compatibility mode;
-        // RX; ends the transmission and the poll below finds the buffer state
-        set("RX;");
-        cw_in_radio_ = true;
-    }
+    if (cw_stop_.exchange(false))
+        cw_in_radio_ = true;               // the queue is gone: wait for the radio to finish
     const std::optional<long long> state = to_int(query("KY"));
     if (!state) {
         if (refused_) {                    // a radio without KY
@@ -553,12 +554,17 @@ void QmxRadio::feed_cw(double now)
     std::string chunk;
     {
         std::lock_guard<std::mutex> g(cw_lock_);
-        // a little short of the buffer's size and of a quarter of it: never
-        // overflow it, which would lose the whole message
+        // CHUNK is well short of a quarter of the buffer, so it never
+        // overflows (which would lose the whole message)
         if (*state == 2)
-            chunk = qmx::cw_chunk(cw_q_, qmx::KY_BUFFER - 16);
-        else if (*state == 0)
-            chunk = qmx::cw_chunk(cw_q_, qmx::KY_BUFFER / 4 - 4);
+            ky_done_ = now;
+        if (*state == 2 || (*state == 0 && now > ky_done_ - LEAD)) {
+            // one word (a long one cut at CHUNK), its leading space with it
+            const size_t word = cw_q_.find(' ', 1);
+            chunk = qmx::cw_chunk(cw_q_, std::min(word == std::string::npos ? cw_q_.size() : word, CHUNK));
+            const int wpm = sent_wpm_ > 0 ? sent_wpm_ : 20;
+            ky_done_ = std::max(ky_done_, now) + qmx::cw_seconds(chunk, wpm);
+        }
         if (!chunk.empty() || hw_tx)
             t_cw_active_ = now;
         if (!chunk.empty())
@@ -693,7 +699,7 @@ void QmxRadio::session()
     last_iq_ = now;
     std::string audio_err = start_iq();
     double t_audio = now, t_poll = now, t_tq = now;
-    t_sr_ = t_ky_ = 0.0;
+    t_sr_ = t_ky_ = ky_done_ = 0.0;
 
     while (alive_) {
         now = monotonic();
@@ -719,7 +725,7 @@ void QmxRadio::session()
         }
         if (split != split_ && tx_state == TX_NONE) {
             if (has_ft_)
-                set(split ? "FT1;" : "FT0;");
+                set(split ? "FT2;" : "FT0;");   // FT1 would receive on VFO B too
             split_ = split;
             check_ft_ = split && has_ft_;
         }
@@ -758,8 +764,8 @@ void QmxRadio::session()
                 t_tq = now;
                 read_status(now);
             }
-        } else if (check_ft_) {            // did the radio take FT1? if not, split
-            check_ft_ = false;             // moves VFO A for each over instead
+        } else if (check_ft_) {            // did the radio take FT2? (FT; reads 1, transmit
+            check_ft_ = false;             // on B); if not, split moves VFO A for each over
             has_ft_ = to_int(query("FT")) == 1;
         } else if (now - t_tq > 0.1) {     // keyed at the radio? (PTT, key, paddle)
             t_tq = now;

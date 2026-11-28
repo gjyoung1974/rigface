@@ -39,9 +39,16 @@ std::string cw_text(const std::string &text);
 /// message, so no message ends in a space the radio might trim.
 std::string cw_chunk(std::string &queue, size_t room);
 
+/// How long the radio's keyer takes to send `text` (as cw_text makes it) at
+/// `wpm`, in seconds, counting the gap after each character.
+double cw_seconds(const std::string &text, int wpm);
+
 /// One item of the configuration menu, as menu discovery (MM...?;) tells it.
 struct MenuItem {
-    enum Type { SUBMENU = 0, ACTION, STRING, NUMBER, BYTE, LIST, INFO, MASK };
+    // 0-7 as in the CAT manual; 8 is not in it, but firmware 1_04_009 uses it
+    // for numbers with a decimal point ("Max. PA voltage" = 11.5). Types
+    // beyond these are kept in the menu, but shown only.
+    enum Type { SUBMENU = 0, ACTION, STRING, NUMBER, BYTE, LIST, INFO, MASK, DECIMAL };
 
     std::string path;                      // by index ("1|0|2"): exact even for numeric names
     std::string name;
@@ -54,7 +61,8 @@ struct MenuItem {
 
     bool has_value() const
     {
-        return type == STRING || type == NUMBER || type == BYTE || type == LIST || type == MASK;
+        return type == STRING || type == NUMBER || type == BYTE || type == LIST || type == MASK
+               || type == DECIMAL;
     }
 };
 
@@ -92,7 +100,8 @@ constexpr int MENU_MAX_DEPTH = 4;
 constexpr int MENU_MAX_ITEMS = 600;        // a guard against a radio that never says '?'
 
 /// The MM commands that set `value` for this item, best guess first: a list
-/// value as its text, then as its index.
+/// value as its text, then as its index. The radio refuses an empty text,
+/// so an empty string is written as one space (it reads back empty).
 std::vector<std::string> menu_set_commands(const MenuItem &item, const std::string &value);
 
 }  // namespace rigface::qmx
