@@ -3,6 +3,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// The version of a release (0.0.9, from packaging/build-apk.sh), and a key to
+// sign it with: Android only updates an app from an APK signed with the same
+// key. Without a key the release is signed with this machine's debug key.
+val releaseVersion = providers.environmentVariable("VERSION").orNull
+val releaseNumbers = releaseVersion?.let { Regex("""^(\d+)\.(\d+)\.(\d+)""").find(it) }
+    ?.groupValues?.drop(1)?.map { it.toInt() }
+val keystore = providers.environmentVariable("ANDROID_KEYSTORE").orNull?.takeIf { it.isNotEmpty() }
+
 android {
     namespace = "io.github.rigface"
     compileSdk {
@@ -14,8 +22,9 @@ android {
         // 28: AAudio's unprocessed input, for the QMX's I/Q
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1"
+        // 1.2.3 -> 1002003, so a later release installs over an earlier one
+        versionCode = releaseNumbers?.let { (a, b, c) -> a * 1_000_000 + b * 1_000 + c } ?: 1
+        versionName = releaseVersion ?: "0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -34,10 +43,22 @@ android {
         }
     }
 
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+                keyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+                keyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // unsigned unless a key is configured: see android/TODO.md
+            // not shrunk: R8 would need keep rules for what the native code calls
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
