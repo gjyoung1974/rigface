@@ -10,7 +10,12 @@
 //
 // Transmit is the other way round from an HPSDR radio: the QMX makes the signal
 // itself. Voice is microphone audio played into its sound card with `TX;`
-// asserted; a carrier is a CW key-down (`KD1;`).
+// asserted; a carrier is a CW key-down (`KD1;`). DIGI is the radio's own data
+// mode (`MD6;`), fed the same way. Split puts the transmit frequency in VFO B
+// (`FB`) and transmits on it (`FT1;`); a radio that refuses FT has VFO A moved
+// to the transmit frequency for each over instead. Transmit keyed at the radio
+// itself (its PTT, key or paddle) is noticed by polling `TQ;` and shown as
+// `hw_tx`.
 //
 // Command reference: "QMX CAT programming manual", firmware 1_04_003.
 #pragma once
@@ -92,6 +97,7 @@ private:
     void end_tx();
     void read_lo();
     void follow_panel(double now);
+    void read_tq(double now);
     void read_power();
 
     std::atomic<Mode> mode_{Mode::USB};
@@ -109,6 +115,12 @@ private:
     double t_set_ = 0.0;
     bool need_lo_ = true;
     bool has_pl_ = true;
+    int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
+    bool split_ = false;                   // transmitting on VFO B
+    bool has_ft_ = true;                   // the radio takes FT1; false: move VFO A per over
+    bool check_ft_ = false;                // read FT back once to find out
+    bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
+    double t_hw_ = 0.0;                    // last time TQ said keyed at the radio
     double last_ok_ = 0.0;
     std::atomic<double> last_iq_{0.0};
     std::unique_ptr<IQIn> iq_;

@@ -43,6 +43,69 @@ std::shared_ptr<const Taps> bandpass(double lo, double hi);
 /// Protocol-1 receive payload (I24 Q24 mic16, big-endian) -> complex samples.
 std::vector<cfloat> unpack_iq(const uint8_t *raw, size_t nbytes);
 
+/// Impulse noise blanker on the wideband I/Q, ahead of the channel filter.
+///
+/// A sample whose magnitude jumps above `threshold` x the running mean is an
+/// impulse (ignition, electric fence, lightning crash); it and 125 us either
+/// side of it are set to zero. The signal is delayed by those 125 us so the
+/// blanking can start before the impulse. The mean adapts within a few ms to
+/// a real step in level, so a strong signal is blanked only for that long.
+class NoiseBlanker {
+public:
+    /// level 1..3: blank more and more readily.
+    void process(std::vector<cfloat> &iq, int rate, int level);
+    void reset();
+    long blanked = 0;                       // samples blanked so far
+
+private:
+    int rate_ = 0;
+    std::vector<cfloat> delay_;             // the last `delay_.size()` samples
+    size_t pos_ = 0;
+    double mean_ = 0.0;                     // running mean magnitude
+    size_t hang_ = 0;                       // output samples still to blank
+    size_t run_ = 0;                        // samples blanked without a break
+};
+
+/// Spectral subtraction noise reduction on demodulated audio at 48 kHz.
+///
+/// 512-point frames (94 Hz bins) at 50% overlap with a square-root Hann
+/// window, so the frames add back up exactly. Each bin's noise is estimated by
+/// minimum statistics: the lowest its smoothed power has been in the last
+/// second, scaled up by the bias of such a minimum. Speech, keyed CW and data
+/// tones come and go within that second, so they stand clear of it; a carrier
+/// held longer is taken as noise. Each bin is scaled by a Wiener-like gain
+/// with a floor that keeps a little noise rather than leave "musical" tones.
+class NoiseReduction {
+public:
+    static constexpr int FRAME = 512;
+    static constexpr int HOP = FRAME / 2;
+    static constexpr int BINS = FRAME / 2 + 1;
+    static constexpr int SUBWIN = 24;       // frames: 8 x 24 x 5.3 ms = 1 s of minima
+    static constexpr int NSUB = 8;
+    static constexpr double BIAS = 2.2;     // noise mean / its smoothed minimum, measured on white noise
+
+    NoiseReduction();
+    /// level 1..3: stronger. Returns as many samples as given, FRAME later.
+    std::vector<float> process(const std::vector<float> &a, int level);
+    void reset();
+    /// The noise estimate per bin (for the tests).
+    double noise(int bin) const;
+
+private:
+    void frame(int level);
+
+    std::vector<float> win_;
+    std::vector<float> frame_;              // the analysis window's samples
+    std::vector<float> pend_;               // input not yet in a frame
+    std::vector<float> acc_;                // overlap-add accumulator
+    std::vector<float> out_;                // finished output
+    std::vector<double> power_, smooth_, gain_;
+    std::vector<double> cur_min_;           // this sub-window's minimum per bin
+    std::vector<double> mins_;              // NSUB x BINS earlier sub-window minima
+    int frames_ = 0;
+    bool primed_ = false;
+};
+
 class Receiver {
 public:
     Receiver();
@@ -52,6 +115,8 @@ public:
     std::atomic<float> volume{0.3f};
     std::atomic<bool> iq_swap{false};
     std::atomic<double> offset{0.0};        // Hz from the centre of the I/Q to the tuned frequency
+    std::atomic<int> nb{0};                 // noise blanker level, 0 = off, 1..3
+    std::atomic<int> nr{0};                 // noise reduction level, 0 = off, 1..3
     void set_mode(Mode mode, double lo, double hi);
     Mode mode() const;
 
@@ -90,6 +155,9 @@ private:
     double env_ = 1e-6;
     double gain_ = 1.0;
     std::optional<std::vector<float>> prev_;
+    NoiseBlanker nb_;
+    NoiseReduction nr_;
+    int nb_on_ = 0, nr_on_ = 0;              // the levels the last block ran with
 };
 
 /// Microphone audio (48 kHz float) -> packed Protocol-1 TX samples.

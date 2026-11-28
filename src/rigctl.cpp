@@ -32,6 +32,7 @@ unsigned mode_bits(const rigface::Caps &c)
         case Mode::CW: bits |= M_CW | M_CWR; break;
         case Mode::AM: bits |= M_AM; break;
         case Mode::FM: bits |= M_FM; break;
+        case Mode::DIGI: bits |= M_PKTUSB; break;
         }
     return bits;
 }
@@ -91,6 +92,10 @@ const Command COMMANDS[] = {
     {'V', "set_vfo", 1, {}},
     {'s', "get_split_vfo", 0, {"Split", "TX VFO"}},
     {'S', "set_split_vfo", 2, {}},
+    {'i', "get_split_freq", 0, {"TX Frequency"}},
+    {'I', "set_split_freq", 1, {}},
+    {'x', "get_split_mode", 0, {"TX Mode", "TX Passband"}},
+    {'X', "set_split_mode", 2, {}},
     {'l', "get_level", 1, {""}},
     {'_', "get_info", 0, {"Info"}},
     {'q', "quit", 0, {}},
@@ -134,6 +139,8 @@ bool vfo_from(const std::string &s, int current, int &out)
         out = 1;
     else if (s == "currVFO" || s == "VFO" || s == "RX")
         out = current;
+    else if (s == "TX")
+        out = 1 - current;
     else
         return false;
     return true;
@@ -143,6 +150,8 @@ bool vfo_from(const std::string &s, int current, int &out)
 
 const char *hamlib_mode(Mode m)
 {
+    if (m == Mode::DIGI)
+        return "PKTUSB";
     return rigface::mode_name(m);          // LSB USB CW AM FM: the same names
 }
 
@@ -151,7 +160,7 @@ bool mode_from_hamlib(const std::string &name, Mode &out)
     static const std::pair<const char *, Mode> names[] = {
         {"USB", Mode::USB},    {"LSB", Mode::LSB},    {"CW", Mode::CW},      {"CWR", Mode::CW},
         {"AM", Mode::AM},      {"AMS", Mode::AM},     {"SAM", Mode::AM},     {"FM", Mode::FM},
-        {"FMN", Mode::FM},     {"PKTUSB", Mode::USB}, {"PKTLSB", Mode::LSB}, {"PKTFM", Mode::FM},
+        {"FMN", Mode::FM},     {"PKTUSB", Mode::DIGI}, {"PKTLSB", Mode::LSB}, {"PKTFM", Mode::FM},
         {"PKTAM", Mode::AM},   {"ECSSUSB", Mode::USB}, {"ECSSLSB", Mode::LSB},
     };
     for (const auto &[n, m] : names)
@@ -254,14 +263,21 @@ std::string Session::command(const std::string &line)
         } else if (n == "get_mode") {
             values.push_back(hamlib_mode(rig_.mode()));
             values.push_back(std::to_string(rig_.passband()));
-        } else if (n == "set_mode") {
+        } else if (n == "set_mode" || n == "set_split_mode") {
+            // one mode for receive and transmit, so the split mode is the mode
             Mode m;
             long long pb = 0;
             if (!mode_from_hamlib(args[0], m) || !parse_int(args[1], pb)) {
                 err = RIG_EINVAL;
-            } else if (!rig_.set_mode(m, int(pb))) {
-                err = RIG_ENAVAIL;
+            } else {
+                if (m == Mode::DIGI && !rig_.caps().has_mode(m))
+                    m = Mode::USB;
+                if (!rig_.set_mode(m, int(pb)))
+                    err = RIG_ENAVAIL;
             }
+        } else if (n == "get_split_mode") {
+            values.push_back(hamlib_mode(rig_.mode()));
+            values.push_back(std::to_string(rig_.passband()));
         } else if (n == "get_ptt") {
             values.push_back(rig_.ptt() ? "1" : "0");
         } else if (n == "set_ptt") {
@@ -279,11 +295,29 @@ std::string Session::command(const std::string &line)
             else
                 rig_.set_vfo(v);
         } else if (n == "get_split_vfo") {
-            values.push_back("0");
-            values.push_back(vfo_name(rig_.vfo()));
+            const bool on = rig_.split();
+            values.push_back(on ? "1" : "0");
+            values.push_back(vfo_name(on ? 1 - rig_.vfo() : rig_.vfo()));
         } else if (n == "set_split_vfo") {
-            if (args[0] != "0")
-                err = RIG_ENAVAIL;         // split is not there yet
+            // transmit is always on the other VFO; a client naming its receive
+            // VFO for transmit with split on cannot be obliged
+            long long on;
+            int tx;
+            if (!parse_int(args[0], on) || on < 0 || on > 1 || !vfo_from(args[1], rig_.vfo(), tx))
+                err = RIG_EINVAL;
+            else if (on && tx == rig_.vfo() && args[1] != "currVFO" && args[1] != "VFO")
+                err = RIG_ENAVAIL;
+            else
+                rig_.set_split(on != 0);
+        } else if (n == "get_split_freq") {
+            values.push_back(std::to_string(rig_.tx_freq()));
+        } else if (n == "set_split_freq") {
+            long long hz;
+            const rigface::Caps c = rig_.caps();
+            if (!parse_int(args[0], hz) || hz < c.freq_lo || hz > c.freq_hi)
+                err = RIG_EINVAL;
+            else
+                rig_.set_tx_freq(hz);
         } else if (n == "get_level") {
             if (args[0] == "STRENGTH")
                 values.push_back(std::to_string(int(std::lround(rig_.strength()))));
