@@ -32,7 +32,7 @@ env:
     ca-certificates git g++ make pkg-config dpkg-dev file
     libgtk-4-dev libgstreamer1.0-dev
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-pulseaudio
-  TEST_DEPS: xvfb xauth dbus
+  TEST_DEPS: xvfb xauth dbus gdb
 
 jobs:
   build:
@@ -76,6 +76,14 @@ jobs:
         env:
           GSK_RENDERER: cairo              # no GPU under Xvfb
         run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" make check
+
+      - name: Backtrace of the smoke test
+        if: failure()
+        env:
+          GSK_RENDERER: cairo
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" \
+            gdb -q -batch -ex run -ex "thread apply all bt" build/smoke_gui
 
       - name: Package
         run: |
@@ -217,7 +225,10 @@ jobs:
           file rigface-*.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 ./rigface-*.AppImage --appimage-extract >/dev/null
           if ldd squashfs-root/usr/bin/rigface | grep "not found"; then exit 1; fi
+          # PipeWire's plugin needs the host's libpipewire, and is simply not
+          # loaded where there is none; the others must all load.
           for p in squashfs-root/usr/lib/gstreamer-1.0/*.so; do
+            case "$p" in *libgstpipewire.so) continue ;; esac
             if ldd "$p" | grep "not found"; then echo "in $p"; exit 1; fi
           done
           ./squashfs-root/AppRun --help
