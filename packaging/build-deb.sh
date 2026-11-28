@@ -1,24 +1,16 @@
 #!/bin/sh
 # Package build/rigface and build/rigface-sim as a .deb in build/:   make deb
 #
-# The version is VERSION if set, else from `git describe` (tag v1.2.3 -> 1.2.3),
-# else 0.0~git<date>.<commit>. Shared library dependencies come from
-# dpkg-shlibdeps, so build on the oldest release the package should install on
-# (CI uses Debian bookworm, which also covers Raspberry Pi OS and Ubuntu 24.04).
+# The version comes from packaging/version.sh (VERSION, else `git describe`).
+# Shared library dependencies come from dpkg-shlibdeps, so a package installs
+# on the release it was built on and later ones (CI builds one per release).
 set -eu
 
 cd "$(dirname "$0")/.."
 BUILD=${BUILD:-build}
 ARCH=$(dpkg --print-architecture)
 
-if [ -z "${VERSION:-}" ]; then
-    if desc=$(git describe --tags --match 'v[0-9]*' 2>/dev/null); then
-        # v1.2.3-4-gabcdef -> 1.2.3+4.gabcdef
-        VERSION=$(echo "$desc" | sed -e 's/^v//' -e 's/-\([0-9]*\)-g/+\1.g/')
-    else
-        VERSION="0.0~git$(date -u +%Y%m%d).$(git rev-parse --short HEAD 2>/dev/null || echo local)"
-    fi
-fi
+VERSION=$(packaging/version.sh)
 
 STAGE=$BUILD/deb/rigface_${VERSION}_${ARCH}
 rm -rf "$STAGE"
