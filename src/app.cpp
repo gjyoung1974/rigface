@@ -1,25 +1,15 @@
-// Rigface: the window and the operating logic.
+// Rigface: the window. The operating logic is in core.cpp.
 #include "app.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <csignal>
-#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
-#include <climits>
-#include <mach-o/dyld.h>
 #include <sys/stat.h>
 #endif
 
@@ -32,152 +22,6 @@
 namespace rigface {
 
 namespace {
-
-constexpr double TX_TIMEOUT = 180.0;       // seconds
-constexpr size_t QUEUE_MAX = 40;           // I/Q blocks waiting for the DSP thread
-
-struct Band {
-    const char *name;
-    double lo, hi;
-    int64_t freq;                          // default frequency and mode
-    Mode mode;
-};
-const Band BANDS[] = {
-    {"160", 1.8e6, 2.0e6, 1'840'000, Mode::LSB},     {"80", 3.5e6, 4.0e6, 3'700'000, Mode::LSB},
-    {"60", 5.25e6, 5.45e6, 5'357'000, Mode::USB},    {"40", 7.0e6, 7.3e6, 7'100'000, Mode::LSB},
-    {"30", 10.1e6, 10.15e6, 10'120'000, Mode::CW},   {"20", 14.0e6, 14.35e6, 14'200'000, Mode::USB},
-    {"17", 18.068e6, 18.168e6, 18'130'000, Mode::USB}, {"15", 21.0e6, 21.45e6, 21'250'000, Mode::USB},
-    {"12", 24.89e6, 24.99e6, 24'950'000, Mode::USB}, {"10", 28.0e6, 29.7e6, 28'500'000, Mode::USB},
-    {"6", 50.0e6, 54.0e6, 50'150'000, Mode::USB},
-};
-
-/// Sub-bands drawn under the scope: a simplified ARRL / IARU Region 2 plan to
-/// match the band edges above. A guide only: check your own licence.
-struct SubBand {
-    double lo, hi;                         // kHz
-    PlanSegment::Kind kind;
-};
-const SubBand SUB_BANDS[] = {
-    {1800, 1840, PlanSegment::CW},     {1840, 1843, PlanSegment::DIGI},   {1843, 2000, PlanSegment::PHONE},
-    {3500, 3570, PlanSegment::CW},     {3570, 3600, PlanSegment::DIGI},   {3600, 4000, PlanSegment::PHONE},
-    {7000, 7040, PlanSegment::CW},     {7040, 7125, PlanSegment::DIGI},   {7125, 7300, PlanSegment::PHONE},
-    {10100, 10130, PlanSegment::CW},   {10130, 10150, PlanSegment::DIGI},
-    {14000, 14070, PlanSegment::CW},   {14070, 14150, PlanSegment::DIGI}, {14150, 14350, PlanSegment::PHONE},
-    {18068, 18100, PlanSegment::CW},   {18100, 18110, PlanSegment::DIGI}, {18110, 18168, PlanSegment::PHONE},
-    {21000, 21070, PlanSegment::CW},   {21070, 21150, PlanSegment::DIGI}, {21150, 21200, PlanSegment::CW},
-    {21200, 21450, PlanSegment::PHONE},
-    {24890, 24915, PlanSegment::CW},   {24915, 24930, PlanSegment::DIGI}, {24930, 24990, PlanSegment::PHONE},
-    {28000, 28070, PlanSegment::CW},   {28070, 28300, PlanSegment::DIGI}, {28300, 29700, PlanSegment::PHONE},
-    {50000, 50100, PlanSegment::CW},   {50100, 50300, PlanSegment::PHONE}, {50300, 50350, PlanSegment::DIGI},
-    {50350, 54000, PlanSegment::PHONE},
-};
-
-/// The scope's band plan: every band's edges and its sub-bands.
-std::vector<PlanSegment> band_plan()
-{
-    std::vector<PlanSegment> plan;
-    for (const Band &b : BANDS)
-        plan.push_back({b.lo, b.hi, PlanSegment::BAND});
-    for (const SubBand &sb : SUB_BANDS)
-        plan.push_back({sb.lo * 1e3, sb.hi * 1e3, sb.kind});
-    return plan;
-}
-
-struct Passband {
-    double lo, hi;
-};
-const Passband *filters(Mode m)
-{
-    static const Passband usb[] = {{100, 3000}, {200, 2600}, {300, 2100}};
-    static const Passband lsb[] = {{-3000, -100}, {-2600, -200}, {-2100, -300}};
-    static const Passband cw[] = {{-500, 500}, {-250, 250}, {-125, 125}};
-    static const Passband am[] = {{-4500, 4500}, {-3000, 3000}, {-1500, 1500}};
-    static const Passband fm[] = {{-7500, 7500}, {-5000, 5000}, {-3500, 3500}};
-    static const Passband digi[] = {{50, 3000}, {200, 2800}, {300, 2400}};
-    switch (m) {
-    case Mode::DIGI: return digi;
-    case Mode::LSB: return lsb;
-    case Mode::CW: return cw;
-    case Mode::AM: return am;
-    case Mode::FM: return fm;
-    case Mode::USB: break;
-    }
-    return usb;
-}
-
-/// How far a dragged passband may reach from the carrier, Hz.
-Passband passband_limits(Mode m)
-{
-    switch (m) {
-    case Mode::USB:
-    case Mode::DIGI: return {0, 5000};
-    case Mode::LSB: return {-5000, 0};
-    case Mode::CW: return {-2000, 2000};
-    case Mode::AM: return {-8000, 8000};
-    case Mode::FM: return {-12000, 12000};
-    }
-    return {-5000, 5000};
-}
-constexpr double MIN_WIDTH = 50;           // Hz, the narrowest dragged filter
-
-/// Scope trace smoothing: each new frame's weight, for AVG LOW, MID and HIGH.
-const char *const AVG_NAMES[] = {"LOW", "MID", "HIGH"};
-const double AVG_WEIGHTS[] = {0.75, 0.45, 0.2};
-
-/// The filter a mode starts on: the widest for AM, FM and data, else the middle one.
-int default_filter(Mode m)
-{
-    return (m == Mode::AM || m == Mode::FM || m == Mode::DIGI) ? 0 : 1;
-}
-
-const int STEPS[] = {1, 10, 100, 1000, 5000, 10000};
-
-const char *const DEFAULTS = R"({
- "vfo": [{"freq": 7100000, "mode": "LSB"}, {"freq": 14200000, "mode": "USB"}],
- "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
- "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
- "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
- "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
- "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
- "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
- "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
- "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
- "cw_call": "", "band_rf": {}, "xvtr": [],
- "spots_pota": false, "spots_cluster": "", "spots_call": "", "spots_age": 15,
- "cw_mem": [["CQ", "CQ CQ DE {CALL} {CALL} K"], ["CQ POTA", "CQ POTA DE {CALL} {CALL} K"],
-            ["599 TU", "TU 5NN"], ["AGN?", "AGN?"], ["CALL", "{CALL}"], ["QRZ?", "QRZ?"],
-            ["RR TU", "RR TU 73"], ["73", "73 TU DE {CALL} E E"]]
-})";
-
-constexpr int CW_MEMORIES = 8;
-const int CW_SPEEDS[] = {12, 15, 18, 20, 22, 25, 28, 30, 35};
-
-std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
-std::string fmt(const char *format, ...)
-{
-    va_list ap;
-    va_start(ap, format);
-    char *s = g_strdup_vprintf(format, ap);
-    va_end(ap);
-    std::string out = s;
-    g_free(s);
-    return out;
-}
-
-std::string trim(const std::string &s)
-{
-    size_t a = s.find_first_not_of(" \t\r\n");
-    size_t b = s.find_last_not_of(" \t\r\n");
-    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
-}
-
-const char *band_of(double freq)
-{
-    for (const Band &b : BANDS)
-        if (b.lo <= freq && freq <= b.hi)
-            return b.name;
-    return nullptr;
-}
 
 void set_class(GtkWidget *w, const char *name, bool on)
 {
@@ -237,81 +81,27 @@ void on_signal(gpointer object, const char *signal, Fn fn)
                           GConnectFlags(0));
 }
 
-struct Idle {
-    std::shared_ptr<bool> alive;
-    Fn fn;
-};
-
 gboolean run_idle(gpointer data)
 {
-    auto *i = static_cast<Idle *>(data);
-    if (*i->alive)
-        i->fn();
+    (*static_cast<Fn *>(data))();
     return G_SOURCE_REMOVE;
 }
 
 void free_idle(gpointer data)
 {
-    delete static_cast<Idle *>(data);
+    delete static_cast<Fn *>(data);
 }
 
-/// Run fn on the GTK thread, unless the panel is gone by then. Any thread.
-void idle(const std::shared_ptr<bool> &alive, Fn fn)
+/// Run fn on the GTK thread. Any thread.
+void post_to_gtk(Fn fn)
 {
-    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, run_idle, new Idle{alive, std::move(fn)}, free_idle);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, run_idle, new Fn(std::move(fn)), free_idle);
 }
 
 gboolean key_pressed(GtkEventControllerKey *, guint keyval, guint, GdkModifierType state,
                      gpointer data)
 {
     return static_cast<Panel *>(data)->on_key(keyval, state);
-}
-
-// ---- the simulator process ---------------------------------------------------------
-
-int free_udp_port()
-{
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof a;
-    int port = 0;
-    if (s >= 0 && bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0
-        && getsockname(s, reinterpret_cast<sockaddr *>(&a), &len) == 0)
-        port = ntohs(a.sin_port);
-    if (s >= 0)
-        close(s);
-    return port;
-}
-
-/// The directory this program is in, with its closing '/'; empty if unknown.
-std::string exe_dir()
-{
-    char buf[4096];
-#ifdef __APPLE__
-    uint32_t size = sizeof buf;
-    char real[PATH_MAX];
-    ssize_t n = _NSGetExecutablePath(buf, &size) == 0 && realpath(buf, real) ? ssize_t(strlen(real)) : 0;
-    if (n > 0)
-        memcpy(buf, real, size_t(n));
-#else
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-#endif
-    if (n <= 0)
-        return "";
-    std::string dir(buf, size_t(n));
-    dir.erase(dir.rfind('/') + 1);
-    return dir;
-}
-
-/// `rigface-sim`, which is installed next to this program.
-std::string sim_path()
-{
-    const std::string dir = exe_dir();
-    if (!dir.empty() && access((dir + "rigface-sim").c_str(), X_OK) == 0)
-        return dir + "rigface-sim";
-    return "rigface-sim";                  // look on PATH
 }
 
 #ifdef __APPLE__
@@ -355,266 +145,22 @@ void use_bundle()
 }
 #endif
 
-/// Start the simulator. With out_fd its standard output comes back on a pipe,
-/// otherwise it is discarded. Returns 0 if it could not be started.
-pid_t spawn_sim(std::vector<std::string> args, int *out_fd)
-{
-    const std::string path = sim_path();
-    args.insert(args.begin(), path);
-    args.push_back("--parent");
-    args.push_back(std::to_string(getpid()));
-    std::vector<char *> argv;
-    for (std::string &a : args)
-        argv.push_back(a.data());
-    argv.push_back(nullptr);
-
-    int fds[2] = {-1, -1};
-    if (out_fd && pipe(fds) != 0)
-        return 0;
-    pid_t pid = fork();
-    if (pid == 0) {
-        int out = out_fd ? fds[1] : open("/dev/null", O_WRONLY);
-        if (out >= 0)
-            dup2(out, STDOUT_FILENO);
-        if (out_fd)
-            close(fds[0]);
-        execvp(path.c_str(), argv.data());
-        _exit(127);
-    }
-    if (out_fd) {
-        close(fds[1]);
-        if (pid > 0)
-            *out_fd = fds[0];
-        else
-            close(fds[0]);
-    }
-    return pid > 0 ? pid : 0;
-}
-
-/// The first line a process prints, or "" if none arrives in time.
-std::string read_line(int fd, double timeout)
-{
-    std::string line;
-    const double end = monotonic() + timeout;
-    for (;;) {
-        pollfd p{fd, POLLIN, 0};
-        int ms = int((end - monotonic()) * 1000);
-        if (ms <= 0 || poll(&p, 1, ms) <= 0)
-            return "";
-        char c;
-        if (read(fd, &c, 1) != 1)
-            return "";
-        if (c == '\n')
-            return trim(line);
-        line += c;
-    }
-}
-
 }  // namespace
-
-// ---- settings ----------------------------------------------------------------------
-
-static std::string config_file(const char *program)
-{
-    char *p = g_build_filename(g_get_user_config_dir(), program, "config.json", nullptr);
-    std::string out = p;
-    g_free(p);
-    return out;
-}
-
-std::string config_path()
-{
-    return config_file("rigface");
-}
-
-Json load_config()
-{
-    Json cfg = *Json::parse(DEFAULTS);
-    cfg["qmx_smeter_cal"] = qmx::caps().smeter_cal;
-    const Json defaults = cfg;
-    // settings from before the program was renamed are read once if there are no new ones
-    for (const std::string &path : {config_path(), config_file("radioberry-gui")}) {
-        char *text = nullptr;
-        if (!g_file_get_contents(path.c_str(), &text, nullptr, nullptr))
-            continue;
-        std::optional<Json> saved = Json::parse(text);
-        g_free(text);
-        if (!saved || !saved->is_object())
-            continue;
-        for (const auto &[key, value] : saved->object())
-            cfg[key] = value;
-        break;
-    }
-    // A hand-edited file must not be able to crash the panel.
-    const Json &v = cfg.get("vfo");
-    bool ok = v.is_array() && v.size() == 2;
-    for (size_t i = 0; ok && i < 2; ++i)
-        ok = v.at(i).is_object() && v.at(i).get("freq").is_number();
-    if (!ok)
-        cfg["vfo"] = defaults.get("vfo");
-    cfg["cur"] = int(cfg["cur"].integer() == 1);
-    for (const char *key : {"fil", "bands", "pb", "band_rf"})
-        if (!cfg[key].is_object())
-            cfg[key] = Json(Json::Object());
-    if (cfg["step"].integer() < 1)
-        cfg["step"] = 100;
-    if (!cfg["xvtr"].is_array())
-        cfg["xvtr"] = Json(Json::Array());
-    return cfg;
-}
-
-std::string fmt_freq(int64_t hz)
-{
-    // dots between groups of three digits: 7.100.000, 144.200.000
-    const std::string d = std::to_string(std::max<int64_t>(0, hz));
-    std::string s;
-    for (size_t i = 0; i < d.size(); ++i) {
-        if (i && (d.size() - i) % 3 == 0)
-            s += '.';
-        s += d[i];
-    }
-    return s;
-}
-
-std::string fmt_step(int hz)
-{
-    return hz >= 1000 ? fmt("%g kHz", hz / 1000.0) : fmt("%d Hz", hz);
-}
-
-std::string fmt_width(double lo, double hi)
-{
-    const double w = hi - lo;
-    return w >= 1000 ? fmt("%gk", w / 1000.0) : fmt("%d", int(w));
-}
-
-// ---- what rigctld clients operate ------------------------------------------------------
-
-/// The panel as rigctld clients see it: the same controls as the front panel's.
-struct PanelRig : rigctl::Rig {
-    Panel &p;
-    explicit PanelRig(Panel &panel) : p(panel) {}
-
-    int64_t freq() override { return p.vfo()["freq"].integer(); }
-    void set_freq(int64_t hz) override { p.set_freq(double(hz)); }
-    Mode mode() override { return p.vfo_mode(); }
-    int passband() override
-    {
-        const auto [lo, hi] = p.passband();
-        return int(hi - lo);
-    }
-    bool set_mode(Mode m, int width) override
-    {
-        if (!p.caps().has_mode(m))
-            return false;
-        if (width > 0) {                   // the filter nearest that width
-            auto off = [&](int i) {
-                const auto [lo, hi] = p.filter_passband(m, i);
-                return std::abs(hi - lo - width);
-            };
-            int best = 0;
-            for (int i = 1; i < 3; ++i)
-                if (off(i) < off(best))
-                    best = i;
-            p.cfg["fil"][mode_name(m)] = best;
-        } else if (width == 0) {
-            p.cfg["fil"][mode_name(m)] = default_filter(m);
-        }
-        p.set_mode(m);
-        return true;
-    }
-    bool ptt() override { return p.tx_on || p.ext_tx; }
-    bool set_ptt(bool on) override
-    {
-        p.set_tx(on);
-        return p.tx_on == on;
-    }
-    int vfo() override { return int(p.cfg["cur"].integer()); }
-    void set_vfo(int v) override
-    {
-        if (v != vfo())
-            p.swap_vfo();
-    }
-    bool split() override { return p.split(); }
-    void set_split(bool on) override
-    {
-        if (on != p.split())
-            p.toggle_split();
-    }
-    int64_t tx_freq() override { return p.other_vfo()["freq"].integer(); }
-    void set_tx_freq(int64_t hz) override { p.set_other_freq(double(hz)); }
-    double strength() override { return p.meter->dbm + 73.0; }    // S9 is -73 dBm
-    Caps caps() override
-    {
-        // transverter bands are tunable too (at their real frequencies)
-        Caps c = p.caps();
-        for (const Xvtr &x : p.transverters())
-            c.freq_hi = std::max(c.freq_hi, x.rf_hi);
-        return c;
-    }
-};
-
-std::string Panel::start_rigctld()
-{
-    rigctld->stop();
-    const int port = args.rigctld_port ? *args.rigctld_port : int(cfg["rigctld_port"].integer(4532));
-    if (port <= 0 || port > 65535)
-        return "";
-    const std::string addr = cfg["rigctld_address"].str("127.0.0.1");
-    try {
-        rigctld->start(addr, port);
-    } catch (const std::exception &e) {
-        return fmt("rigctld on %s port %d: %s", addr.c_str(), port, e.what());
-    }
-    return "";
-}
 
 // ---- construction -------------------------------------------------------------------
 
-Panel::Panel(GtkApplication *app_, const Args &args_) : app(app_), args(args_), cfg(load_config())
+Panel::Panel(GtkApplication *app_, const Args &args_) : PanelCore(args_, post_to_gtk), app(app_)
 {
-    if (args.rate)
-        cfg["rate"] = args.rate;
-    open_audio();
-    dsp_thread_ = std::thread(&Panel::dsp_loop, this);
-
+    shown_addr_ = cfg["radio"].str();
     build();
-    apply_transverters();
-    apply_caps();
     tick_id_ = g_timeout_add(
         33, +[](gpointer p) -> gboolean { return static_cast<Panel *>(p)->tick(); }, this);
-    rig_link_ = std::make_unique<PanelRig>(*this);
-    rigctld = std::make_unique<rigctl::Server>(*rig_link_);
-    if (const std::string err = start_rigctld(); !err.empty())
-        std::fprintf(stderr, "%s\n", err.c_str());
-    if (paddle_error = start_paddle(); !paddle_error.empty())
-        std::fprintf(stderr, "%s\n", paddle_error.c_str());
-    pota_feed = std::make_unique<SpotFeed>(
-        [this](std::vector<spots::Spot> got, bool replace) { on_spots(std::move(got), replace); },
-        [this](const std::string &err) { pota_error = err; });
-    cluster_feed = std::make_unique<SpotFeed>(
-        [this](std::vector<spots::Spot> got, bool replace) { on_spots(std::move(got), replace); },
-        [this](const std::string &err) { cluster_error = err; });
-    start_spots();
-
-    const std::string saved = cfg["radio"].str();
-    if (!args.demo.empty())
-        start_demo(args.demo);
-    else if (!args.radio.empty() || !saved.empty())
-        connect(!args.radio.empty() ? args.radio : saved);
-    else
-        search();
+    start();
 }
 
 Panel::~Panel()
 {
     on_close();
-    {
-        std::lock_guard<std::mutex> g(q_lock_);
-        q_stop_ = true;
-    }
-    q_cond_.notify_all();
-    if (dsp_thread_.joinable())
-        dsp_thread_.join();
 }
 
 Key &Panel::band_key(const std::string &name)
@@ -784,7 +330,7 @@ void Panel::build()
     gtk_box_append(GTK_BOX(controls), left);
 
     GtkWidget *r = band_row_ = row(left, "BAND");
-    for (const Band &b : BANDS) {
+    for (const BandKey &b : hf_bands()) {
         const std::string name = b.name;
         band_keys.emplace_back(name, key(name, [this, name] { select_band(name); }));
         gtk_box_append(GTK_BOX(r), band_keys.back().second.button);
@@ -901,16 +447,12 @@ void Panel::build()
         auto text = k.text;
         on_signal(sc, "value-changed", [this, sc, val, name, text] {
             const int v = int(gtk_range_get_value(GTK_RANGE(sc)));
-            cfg[name] = v;
             set_label(val, text(v));
-            if (name == "rf_gain") {
-                if (syncing_gain_)         // following the band: apply_all() is under way
-                    return;
-                // the gain is remembered for the band it was set on
-                if (const std::string band = band_name(vfo()["freq"].integer()); !band.empty())
-                    cfg["band_rf"][band] = v;
+            if (syncing_gain_) {           // following the band: show() is under way
+                cfg[name] = v;
+                return;
             }
-            apply_all();
+            set_knob(name, v);
         });
         GtkWidget *cap = new_label(k.name, "rowcap", 0.0f);
         knob_rows[k.key] = {cap, sc, val};
@@ -976,38 +518,19 @@ GtkWidget *Panel::build_conn_menu()
     return mb;
 }
 
-// ---- state -> radio / display -------------------------------------------------------
 
-Caps Panel::caps() const
-{
-    return radio ? radio->caps : hpsdr::caps();
-}
+// ---- the core's state -> the widgets ---------------------------------------------------
 
-int Panel::rate() const
-{
-    const std::vector<int> rates = caps().rates;
-    const int want = int(cfg.get("rate").integer());
-    return std::find(rates.begin(), rates.end(), want) != rates.end() ? want : rates.back();
-}
-
-Mode Panel::vfo_mode()
-{
-    return mode_from(vfo()["mode"].str()).value_or(Mode::USB);
-}
-
-/// Fit the panel to the connected radio, then refresh everything.
-void Panel::apply_caps()
+/// Fit the keys and knobs to the connected radio.
+void Panel::show_caps()
 {
     const Caps c = caps();
     for (auto &[m, k] : mode_keys)         // a mode the radio lacks (FM on a QMX) is not offered
         gtk_widget_set_visible(k.button, c.has_mode(m));
-    for (const Band &b : BANDS)
-        gtk_widget_set_sensitive(band_key(b.name).button,
-                                 double(c.freq_lo) <= b.lo && b.hi <= double(c.freq_hi));
+    for (auto &[name, k] : band_keys)
+        gtk_widget_set_sensitive(k.button, band_usable(name));
     for (auto &[name, k] : xvtr_keys)      // a transverter's IF must be in the radio's range
-        for (const Xvtr &x : transverters())
-            if (x.name == name)
-                gtk_widget_set_sensitive(k.button, c.freq_lo <= x.rf_lo - x.lo && x.rf_hi - x.lo <= c.freq_hi);
+        gtk_widget_set_sensitive(k.button, band_usable(name));
     // the TX meter's DRV / ALC bars and the TX monitor: transmit made here (HPSDR)
     gtk_widget_set_visible(txscope->widget, std::strcmp(c.kind, "hpsdr") == 0);
     // knobs the radio has no use for (RF and PWR on a QMX) are hidden, caption and all
@@ -1018,531 +541,143 @@ void Panel::apply_caps()
     gtk_widget_set_sensitive(k_span.button, c.rates.size() > 1);
     gtk_widget_set_visible(b_gain, c.has_rf_gain);
     meter->po_max = c.max_power;
-    const bool is_qmx = std::strcmp(c.kind, "qmx") == 0;
-    rx.iq_swap = cfg[is_qmx ? "qmx_iq_swap" : "iq_swap"].boolean();
-    for (size_t i = 0; i < 2; ++i) {
-        Json &v = cfg["vfo"][i];
-        const std::optional<Mode> m = mode_from(v["mode"].str());
-        if (!m || !c.has_mode(*m))
-            v["mode"] = "USB";
-        v["freq"] = clamp_freq(v["freq"].integer(), v["freq"].integer());
+    // the address in the RADIO menu follows the radio connected to
+    if (const std::string addr = cfg["radio"].str(); addr != shown_addr_) {
+        shown_addr_ = addr;
+        gtk_editable_set_text(GTK_EDITABLE(addr_entry), addr.c_str());
     }
-    apply_all();
 }
 
-int Panel::filter_index(Mode mode)
+void Panel::sync_scope()
 {
-    const Json &saved = cfg["fil"].get(mode_name(mode));
-    return int(((saved.integer(default_filter(mode)) % 3) + 3) % 3);
-}
-
-std::pair<double, double> Panel::filter_passband(Mode mode, int index)
-{
-    const Json &saved = cfg["pb"].get(mode_name(mode)).at(size_t(index));
-    if (saved.is_array() && saved.size() == 2 && saved.at(0).is_number() && saved.at(1).is_number()) {
-        const Passband lim = passband_limits(mode);
-        const double lo = std::clamp(saved.at(0).num(), lim.lo, lim.hi - MIN_WIDTH);
-        const double hi = std::clamp(saved.at(1).num(), lo + MIN_WIDTH, lim.hi);
-        return {lo, hi};
+    if (scope->live != now.live || scope->message != scope_message) {
+        scope->live = now.live;
+        scope->message = scope_message;
+        scope->queue_draw();
     }
-    const Passband &p = filters(mode)[index];
-    return {p.lo, p.hi};
 }
 
-std::pair<double, double> Panel::passband()
+/// Every readout, badge and key, from `display`.
+void Panel::show()
 {
-    const Mode mode = vfo_mode();
-    return filter_passband(mode, filter_index(mode));
-}
-
-bool Panel::passband_edited(Mode mode, int index)
-{
-    return cfg["pb"].get(mode_name(mode)).at(size_t(index)).is_array();
-}
-
-void Panel::apply_radio()
-{
-    if (!radio)
-        return;
-    // through a transverter the radio tunes the IF
-    const int64_t f = radio_freq(vfo()["freq"].integer());
-    if (radio->rx_freq != f)
-        levels_.clear();                   // another signal: S-meter calibration starts over
-    radio->rx_freq = f;
-    radio->tx_freq = radio_freq(tx_freq());
-    radio->set_mode(vfo_mode());
-    radio->rf_gain = int(cfg["rf_gain"].integer());
-    radio->drive = int(std::lround(cfg["power"].num() * 2.55));
-    radio->set_mic_gain(cfg["mic_gain"].num(4.0));
-    radio->set_rate(rate());
-    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
-        q->cw_wpm = int(std::clamp<int64_t>(cfg["keyer_wpm"].integer(20), 5, 60));
-}
-
-/// Push the whole state to DSP, radio and every readout.
-void Panel::apply_all()
-{
-    follow_band_gain();
-    const Mode mode = vfo_mode();
-    const auto [lo, hi] = passband();
-    const std::tuple<Mode, double, double> dsp_key{mode, lo, hi};
-    if (dsp_key_ != dsp_key) {
-        dsp_key_ = dsp_key;
-        rx.set_mode(mode, lo, hi);
-        levels_.clear();
+    const Display &d = display;
+    const bool cw = d.mode == Mode::CW;
+    sync_scope();
+    // the RF knob follows the band's own gain
+    if (GtkWidget *sc = sliders["rf_gain"]; int(gtk_range_get_value(GTK_RANGE(sc))) != d.rf_gain) {
+        syncing_gain_ = true;
+        gtk_range_set_value(GTK_RANGE(sc), d.rf_gain);
+        syncing_gain_ = false;
     }
-    const std::string agc = cfg["agc"].str("MID");
-    rx.agc = dsp::agc_from(agc).value_or(dsp::Agc::MID);
-    const double af = cfg["af"].num() / 100.0;
-    rx.volume = float(af * af * 3.0);
-    const int nb = int(std::clamp<int64_t>(cfg["nb"].integer(), 0, 3));
-    const int nr = int(std::clamp<int64_t>(cfg["nr"].integer(), 0, 3));
-    rx.nb = nb;
-    rx.nr = nr;
-    const bool cw = mode == Mode::CW;
-    const bool anf = cfg["anf"].boolean(), anf_live = anf && !cw && mode != Mode::FM;
-    const int apf = int(std::clamp<int64_t>(cfg["apf"].integer(), 0, 3)), apf_live = cw ? apf : 0;
-    const int pitch = int(std::clamp<int64_t>(cfg["cw_pitch"].integer(600), dsp::CW_PITCH_MIN,
-                                              dsp::CW_PITCH_MAX));
-    rx.anf = anf;
-    rx.apf = apf;
-    rx.cw_pitch = pitch;
-    apply_radio();
 
-    // A radio with an IF (the QMX) is not tuned to the centre of its I/Q.
-    const int off = offset_ = radio ? radio->if_offset.load() : 0;
-    const int64_t f = vfo()["freq"].integer();
-    rx.offset = off;
-    scope->pass_lo = lo;
-    scope->pass_hi = hi;
-    scope->mark = off;
-    scope->cw_pitch = cw ? std::optional<int>(pitch) : std::nullopt;
-    if (scope->rate != rate()) {
-        scope->rate = rate();
+    scope->pass_lo = d.lo;
+    scope->pass_hi = d.hi;
+    scope->mark = d.offset;
+    scope->cw_pitch = cw ? std::optional<int>(d.pitch) : std::nullopt;
+    if (scope->rate != d.rate) {
+        scope->rate = d.rate;
         scope->clear();
     }
-    // the other VFO on the scope: in split it carries this VFO's mode, as transmit does
-    const size_t cur = size_t(cfg["cur"].integer());
-    const bool sp = split();
-    Json &other = other_vfo();
-    const int64_t of = other["freq"].integer();
-    const Mode om = sp ? mode : mode_from(other["mode"].str()).value_or(Mode::USB);
-    const auto [olo, ohi] = filter_passband(om, filter_index(om));
-    scope->other_mark = int(std::clamp<int64_t>(of - f + off, -10'000'000, 10'000'000));
-    scope->other_lo = olo;
-    scope->other_hi = ohi;
-    scope->split = sp;
-    scope->other_label = std::string(sp ? "TX " : "") + (cur ? "A" : "B");
-    scope->retune(f - off);
+    // the other VFO on the scope
+    scope->other_mark = int(std::clamp<int64_t>(d.other_freq - d.freq + d.offset, -10'000'000, 10'000'000));
+    scope->other_lo = d.other_lo;
+    scope->other_hi = d.other_hi;
+    scope->split = d.split;
+    scope->other_label = std::string(d.split ? "TX " : "") + (d.cur ? "A" : "B");
+    scope->peak_hold = d.peak;
+    scope->avg = d.avg_weight;
+    scope->auto_floor = d.floor_auto;
+    scope->retune(d.freq - d.offset);
     scope->queue_draw();
-    // the readout shows where the signal goes while transmitting in split
-    freq->freq = sp && (tx_on || ext_tx) ? of : f;
+    freq->freq = d.readout;
+    freq->tx = meter->tx = d.tx;
     freq->queue_draw();
+    meter->queue_draw();
 
-    set_label(vfo_label, std::string(cur ? "VFO B" : "VFO A") + (sp ? "  RX" : ""));
-    set_label(sub_label, fmt("%s%s  %s  %s", sp ? "TX " : "", cur ? "A" : "B",
-                             fmt_freq(of).c_str(), sp ? mode_name(mode) : other["mode"].str().c_str()));
-    set_class(sub_label, "split", sp);
-    gtk_widget_set_visible(b_split, sp);
-    set_class(k_split.button, "on", sp);
-    gtk_widget_set_visible(b_nb, nb > 0);
-    gtk_widget_set_visible(b_nr, nr > 0);
-    set_label(b_nb, fmt("NB%d", nb));
-    set_label(b_nr, fmt("NR%d", nr));
-    set_label(k_nb.value, nb ? fmt("%d", nb) : "OFF");
-    set_label(k_nr.value, nr ? fmt("%d", nr) : "OFF");
-    set_class(k_nb.button, "on", nb > 0);
-    set_class(k_nr.button, "on", nr > 0);
+    // TX or RX, whichever keyed it: this panel, or the radio's own PTT, key or paddle
+    set_label(b_trx, d.tx ? (d.tx_here ? "TX" : "TX (RADIO)") : "RX");
+    set_class(b_trx, "rx", !d.tx);
+    set_class(b_trx, "tx", d.tx);
+    set_class(k_tx.button, "on", d.tx_key == 1);
+    set_class(k_tune.button, "on", d.tx_key == 2);
+
+    set_label(vfo_label, std::string(d.cur ? "VFO B" : "VFO A") + (d.split ? "  RX" : ""));
+    set_label(sub_label, fmt("%s%s  %s  %s", d.split ? "TX " : "", d.cur ? "A" : "B",
+                             fmt_freq(d.other_freq).c_str(), mode_name(d.other_mode)));
+    set_class(sub_label, "split", d.split);
+    gtk_widget_set_visible(b_split, d.split);
+    set_class(k_split.button, "on", d.split);
+    gtk_widget_set_visible(b_nb, d.nb > 0);
+    gtk_widget_set_visible(b_nr, d.nr > 0);
+    set_label(b_nb, fmt("NB%d", d.nb));
+    set_label(b_nr, fmt("NR%d", d.nr));
+    set_label(k_nb.value, d.nb ? fmt("%d", d.nb) : "OFF");
+    set_label(k_nr.value, d.nr ? fmt("%d", d.nr) : "OFF");
+    set_class(k_nb.button, "on", d.nb > 0);
+    set_class(k_nr.button, "on", d.nr > 0);
     // ANF is for voice and AM (it would notch a CW signal); APF, PITCH and SPOT for CW
-    gtk_widget_set_visible(b_anf, anf_live);
-    gtk_widget_set_visible(b_apf, apf_live > 0);
-    set_label(b_apf, fmt("APF %d Hz", int(std::lround(pitch / dsp::apf_q(apf)))));
-    set_label(k_anf.value, anf ? "ON" : "OFF");
-    set_class(k_anf.button, "on", anf_live);
-    set_label(k_apf.value, apf ? fmt("%d Hz", int(std::lround(pitch / dsp::apf_q(apf)))) : "OFF");
-    set_class(k_apf.button, "on", apf_live > 0);
-    gtk_widget_set_sensitive(k_anf.button, !cw && mode != Mode::FM);
+    const std::string apf_width = fmt("%d Hz", int(std::lround(d.pitch / dsp::apf_q(d.apf))));
+    gtk_widget_set_visible(b_anf, d.anf_live);
+    gtk_widget_set_visible(b_apf, d.apf_live > 0);
+    set_label(b_apf, "APF " + apf_width);
+    set_label(k_anf.value, d.anf ? "ON" : "OFF");
+    set_class(k_anf.button, "on", d.anf_live);
+    set_label(k_apf.value, d.apf ? apf_width : "OFF");
+    set_class(k_apf.button, "on", d.apf_live > 0);
+    gtk_widget_set_sensitive(k_anf.button, !cw && d.mode != Mode::FM);
     gtk_widget_set_sensitive(k_apf.button, cw);
     gtk_widget_set_sensitive(k_pitch.button, cw);
     gtk_widget_set_sensitive(k_spot.button, cw);
+    set_label(k_spot.value, d.spot);
     // the CW memories: the QMX's own keyer, in CW mode only
-    gtk_widget_set_visible(cw_row, cw && std::strcmp(caps().kind, "qmx") == 0);
-    set_label(k_pitch.value, fmt("%d Hz", pitch));
-    set_label(b_mode, mode_name(mode));
-    const int fi = filter_index(mode);
-    const char *edited = passband_edited(mode, fi) ? "*" : "";
-    set_label(b_fil, fmt("FIL%d%s %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
-    set_label(b_agc, agc == "OFF" ? "AGC OFF" : "AGC-" + agc.substr(0, 1));
-    const int rf = int(cfg["rf_gain"].integer());
-    set_label(b_gain, rf < 0 ? fmt("ATT %d dB", -rf) : fmt("RF %+d dB", rf));
-    const std::optional<Xvtr> xv = xvtr_at(f);
-    gtk_widget_set_visible(b_xvtr, xv.has_value());
-    if (xv)
-        set_label(b_xvtr, fmt("XVTR %s  IF %s", xv->name.c_str(), fmt_freq(f - xv->lo).c_str()));
-    set_label(k_fil.value, fmt("FIL%d%s  %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
-    const bool pk = cfg["peak"].boolean(true);
-    const int avg = int(std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2));
-    scope->peak_hold = pk;
-    scope->avg = AVG_WEIGHTS[avg];
-    const bool fl = cfg["floor_auto"].boolean(true);
-    scope->auto_floor = fl;
-    set_label(k_floor.value, fl ? "AUTO" : "HOLD");
-    set_class(k_floor.button, "on", fl);
-    set_label(k_peak.value, pk ? "ON" : "OFF");
-    set_class(k_peak.button, "on", pk);
-    set_label(k_avg.value, AVG_NAMES[avg]);
-    set_label(k_agc.value, agc);
-    set_label(k_step.value, fmt_step(step()));
-    set_label(k_span.value, fmt("%d kHz", rate() / 1000));
+    gtk_widget_set_visible(cw_row, d.cw_memories);
+    set_label(k_pitch.value, fmt("%d Hz", d.pitch));
+    set_label(b_mode, mode_name(d.mode));
+    const char *edited = d.filter_edited ? "*" : "";
+    set_label(b_fil, fmt("FIL%d%s %s", d.filter + 1, edited, fmt_width(d.lo, d.hi).c_str()));
+    set_label(b_agc, d.agc == "OFF" ? "AGC OFF" : "AGC-" + d.agc.substr(0, 1));
+    set_label(b_gain, d.rf_gain < 0 ? fmt("ATT %d dB", -d.rf_gain) : fmt("RF %+d dB", d.rf_gain));
+    gtk_widget_set_visible(b_xvtr, d.xvtr.has_value());
+    if (d.xvtr)
+        set_label(b_xvtr, fmt("XVTR %s  IF %s", d.xvtr->name.c_str(),
+                              fmt_freq(d.freq - d.xvtr->lo).c_str()));
+    set_label(k_fil.value, fmt("FIL%d%s  %s", d.filter + 1, edited, fmt_width(d.lo, d.hi).c_str()));
+    set_label(k_floor.value, d.floor_auto ? "AUTO" : "HOLD");
+    set_class(k_floor.button, "on", d.floor_auto);
+    set_label(k_peak.value, d.peak ? "ON" : "OFF");
+    set_class(k_peak.button, "on", d.peak);
+    set_label(k_avg.value, avg_name(d.avg));
+    set_label(k_agc.value, d.agc);
+    set_label(k_step.value, fmt_step(d.step));
+    set_label(k_span.value, fmt("%d kHz", d.rate / 1000));
     for (auto &[m, k] : mode_keys)
-        set_class(k.button, "on", m == mode);
-    const std::string band = band_name(f);
+        set_class(k.button, "on", m == d.mode);
     for (auto &[name, k] : band_keys)
-        set_class(k.button, "on", name == band);
+        set_class(k.button, "on", name == d.band);
     for (auto &[name, k] : xvtr_keys)
-        set_class(k.button, "on", name == band);
+        set_class(k.button, "on", name == d.band);
 }
 
-// ---- operating controls ----------------------------------------------------------------
-
-void Panel::set_freq(double hz)
+void Panel::show_status()
 {
-    vfo()["freq"] = clamp_freq(std::llround(hz), vfo()["freq"].integer());
-    apply_all();
+    set_label(status_label, status_line());
 }
 
-void Panel::tune(double delta)
+void Panel::on_spectrum(const std::vector<float> &power)
 {
-    const double s = step();
-    set_freq(std::round((double(vfo()["freq"].integer()) + delta) / s) * s);
+    sync_scope();
+    scope->push(power);
 }
 
-void Panel::on_digit_tune(std::optional<int64_t> delta, int steps)
+void Panel::on_tx_spectrum(const std::vector<float> &power, int rate_)
 {
-    if (!delta)
-        tune(double(steps) * step());
-    else
-        set_freq(double(vfo()["freq"].integer() + *delta));
+    txscope->live = true;
+    txscope->push(power, rate_);
 }
 
-void Panel::on_scope_tune(double f, bool snap)
+void Panel::snap_floor()
 {
-    // a click in CW lands on the signal clicked: zero-beat within a few pixels
-    if (snap && vfo_mode() == Mode::CW && zero_beat(f, std::max(100.0, 4 * scope->hz_per_px())))
-        return;
-    const double grid = snap ? std::max(step(), 100) : 10;
-    set_freq(std::round(f / grid) * grid);
-}
-
-void Panel::select_band(const std::string &name)
-{
-    const std::string cur = band_name(vfo()["freq"].integer());
-    if (!cur.empty()) {
-        const Json now = vfo();
-        cfg["bands"][cur] = now;
-    }
-    const Json saved = cfg["bands"].get(name);
-    if (saved.is_object() && saved.get("freq").is_number() && name != cur) {
-        vfo()["freq"] = saved.get("freq").integer();
-        vfo()["mode"] = saved.get("mode").str("USB");
-    } else {
-        for (const Band &b : BANDS)
-            if (name == b.name) {
-                vfo()["freq"] = b.freq;
-                vfo()["mode"] = mode_name(b.mode);
-            }
-        for (const Xvtr &x : transverters())   // 200 kHz up, the usual SSB calling spot
-            if (name == x.name) {
-                vfo()["freq"] = x.rf_lo + std::min<int64_t>(200'000, (x.rf_hi - x.rf_lo) / 2);
-                vfo()["mode"] = "USB";
-            }
-    }
-    apply_caps();                          // a saved entry may not suit this radio
-}
-
-void Panel::set_mode(Mode mode)
-{
-    vfo()["mode"] = mode_name(mode);
-    apply_all();
-}
-
-void Panel::cycle_filter()
-{
-    const Mode mode = vfo_mode();
-    cfg["fil"][mode_name(mode)] = (filter_index(mode) + 1) % 3;
-    apply_all();
-}
-
-void Panel::set_passband(double lo, double hi, bool shift)
-{
-    const Mode mode = vfo_mode();
-    const Passband lim = passband_limits(mode);
-    // what moved snaps to 10 Hz; an edge left alone keeps its preset value
-    const auto [cur_lo, cur_hi] = passband();
-    auto snap = [](double v) { return std::round(v / 10) * 10; };
-    if (shift) {
-        const double d = snap(lo - cur_lo);
-        lo = cur_lo + d;
-        hi = cur_hi + d;
-    } else {
-        lo = lo == cur_lo ? lo : snap(lo);
-        hi = hi == cur_hi ? hi : snap(hi);
-    }
-    if (shift) {                           // keep the width, stop at the limits
-        const double w = std::min(hi - lo, lim.hi - lim.lo);
-        const double d = std::max(lim.lo - lo, 0.0) - std::max(hi - lim.hi, 0.0);
-        lo += d;
-        hi = lo + w;
-    } else {
-        // the edge being dragged stops short of the other one and the limits
-        const bool lo_moved = lo != cur_lo;
-        lo = std::clamp(lo, lim.lo, lim.hi - MIN_WIDTH);
-        hi = std::clamp(hi, lim.lo + MIN_WIDTH, lim.hi);
-        if (hi - lo < MIN_WIDTH) {
-            if (lo_moved)
-                lo = hi - MIN_WIDTH;
-            else
-                hi = lo + MIN_WIDTH;
-        }
-    }
-    Json pb(Json::Array{Json(lo), Json(hi)});
-    cfg["pb"][mode_name(mode)][size_t(filter_index(mode))] = pb;
-    apply_all();
-}
-
-void Panel::reset_passband()
-{
-    const Mode mode = vfo_mode();
-    Json &saved = cfg["pb"][mode_name(mode)];
-    const size_t i = size_t(filter_index(mode));
-    if (saved.is_array() && i < saved.size())
-        saved[i] = Json();
-    apply_all();
-}
-
-void Panel::toggle_peak()
-{
-    cfg["peak"] = !cfg["peak"].boolean(true);
-    apply_all();
-}
-
-void Panel::cycle_avg()
-{
-    cfg["avg"] = int((std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2) + 1) % 3);
-    apply_all();
-}
-
-void Panel::toggle_floor()
-{
-    const bool on = !cfg["floor_auto"].boolean(true);
-    cfg["floor_auto"] = on;
-    if (on)
-        scope->snap_floor();               // straight onto the noise as it is now
-    apply_all();
-}
-
-void Panel::toggle_anf()
-{
-    cfg["anf"] = !cfg["anf"].boolean();
-    apply_all();
-}
-
-void Panel::cycle_apf()
-{
-    cfg["apf"] = (std::clamp<int64_t>(cfg["apf"].integer(), 0, 3) + 1) % 4;
-    apply_all();
-}
-
-void Panel::set_cw_pitch(int hz)
-{
-    cfg["cw_pitch"] = std::clamp(hz, dsp::CW_PITCH_MIN, dsp::CW_PITCH_MAX);
-    apply_all();
-}
-
-void Panel::cycle_pitch(int dir)
-{
-    // 50 Hz steps from 400 to 900, wrapping; off the grid goes to the next mark
-    const int now = int(cfg["cw_pitch"].integer(600));
-    int next = dir > 0 ? (now / 50 + 1) * 50 : ((now + 49) / 50 - 1) * 50;
-    if (next > 900)
-        next = 400;
-    if (next < 400)
-        next = 900;
-    set_cw_pitch(next);
-}
-
-std::optional<double> Panel::zero_beat(std::optional<double> hz, double tol)
-{
-    if (vfo_mode() != Mode::CW || !scope->live || spot_.empty() || spot_frames_ < 6
-        || spot_rate_ != rate()) {
-        if (!hz)
-            set_label(k_spot.value, "WAIT");
-        return std::nullopt;
-    }
-    const int64_t f = vfo()["freq"].integer();
-    double lo, hi;                         // where to look, Hz from the I/Q centre
-    if (hz) {
-        lo = *hz - double(spot_center_) - tol;
-        hi = *hz - double(spot_center_) + tol;
-    } else {                               // the passband and a quarter of its width either side
-        const auto [plo, phi] = passband();
-        const double margin = 0.25 * (phi - plo);
-        const double dial = double(f - spot_center_);
-        lo = dial + plo - margin;
-        hi = dial + phi + margin;
-    }
-    const std::optional<double> at = dsp::find_peak(spot_, spot_rate_, lo, hi);
-    if (!at) {
-        if (!hz)
-            set_label(k_spot.value, "NO SIGNAL");
-        return std::nullopt;
-    }
-    const double target = std::round(double(spot_center_) + *at);
-    const double moved = target - double(f);
-    set_freq(target);
-    set_label(k_spot.value, fmt("%+d Hz", int(std::lround(moved))));
-    return moved;
-}
-
-void Panel::cycle_agc()
-{
-    const dsp::Agc now = dsp::agc_from(cfg["agc"].str()).value_or(dsp::Agc::MID);
-    const size_t n = std::size(dsp::AGCS);
-    const size_t i = size_t(std::find(std::begin(dsp::AGCS), std::end(dsp::AGCS), now)
-                            - std::begin(dsp::AGCS));
-    cfg["agc"] = dsp::agc_name(dsp::AGCS[(i + 1) % n]);
-    apply_all();
-}
-
-void Panel::cycle_step()
-{
-    const int *at = std::find(std::begin(STEPS), std::end(STEPS), step());
-    const size_t i = at == std::end(STEPS) ? 1 : size_t(at - std::begin(STEPS));
-    cfg["step"] = STEPS[(i + 1) % std::size(STEPS)];
-    apply_all();
-}
-
-void Panel::cycle_span()
-{
-    const std::vector<int> rates = caps().rates;
-    const size_t i = size_t(std::find(rates.begin(), rates.end(), rate()) - rates.begin());
-    cfg["rate"] = rates[(i + 1) % rates.size()];
-    apply_all();
-}
-
-void Panel::swap_vfo()
-{
-    cfg["cur"] = int(1 - cfg["cur"].integer());
-    apply_all();
-}
-
-void Panel::copy_vfo()
-{
-    const Json now = vfo();
-    other_vfo() = now;
-    apply_all();
-}
-
-int64_t Panel::tx_freq()
-{
-    return (split() ? other_vfo() : vfo())["freq"].integer();
-}
-
-void Panel::toggle_split()
-{
-    if (tx_on)                             // not in the middle of an over
-        return;
-    cfg["split"] = !split();
-    apply_all();
-}
-
-void Panel::set_other_freq(double hz)
-{
-    other_vfo()["freq"] = clamp_freq(std::llround(hz), other_vfo()["freq"].integer());
-    apply_all();
-}
-
-void Panel::cycle_nb()
-{
-    cfg["nb"] = (std::clamp<int64_t>(cfg["nb"].integer(), 0, 3) + 1) % 4;
-    apply_all();
-}
-
-void Panel::cycle_nr()
-{
-    cfg["nr"] = (std::clamp<int64_t>(cfg["nr"].integer(), 0, 3) + 1) % 4;
-    apply_all();
-}
-
-/// The radio was tuned with its own knob (called on the GTK thread).
-void Panel::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
-                     std::optional<Mode> mode)
-{
-    if (r != radio || tx_on || ext_tx)
-        return;
-    if (f && r->rx_freq == *f)             // the radio's frequency is the IF through a transverter
-        vfo()["freq"] = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
-    if (mode && r->caps.has_mode(*mode) && r->mode() == *mode)
-        vfo()["mode"] = mode_name(*mode);
-    apply_all();
-}
-
-void Panel::set_tx(bool on, bool tune)
-{
-    const std::shared_ptr<Radio> r = radio;
-    if (on && !(r && r->streaming))
-        return;
-    if (on == tx_on)
-        return;
-    if (on) {
-        if (const std::optional<Xvtr> x = xvtr_at(tx_freq()); x && !x->tx) {
-            notice = "The " + x->name + " transverter is set to receive only";
-            notice_until = monotonic() + 4.0;
-            set_label(status_label, notice);
-            return;
-        }
-    }
-    tx_on = on;
-    if (on) {
-        tx_since = monotonic();
-        muted = true;
-        const bool carrier = tune || vfo_mode() == Mode::CW;
-        r->tx_clear();
-        r->tx_carrier = carrier;
-        r->mox = true;
-        if (!carrier) {
-            try {
-                mic->start();
-            } catch (const AudioError &e) {
-                std::fprintf(stderr, "microphone unavailable: %s\n", e.what());
-            }
-        }
-        gtk_widget_add_css_class((tune ? k_tune : k_tx).button, "on");
-    } else {
-        mic->stop();
-        if (r) {
-            r->mox = false;
-            r->tx_carrier = false;
-            r->tx_clear();
-        }
-        gtk_widget_remove_css_class(k_tx.button, "on");
-        gtk_widget_remove_css_class(k_tune.button, "on");
-    }
-    show_tx();
-}
-
-/// TX or RX on the indicators, whichever keyed it: this panel, or the radio's
-/// own PTT, key or paddle. Receive audio is muted while either transmits.
-void Panel::show_tx()
-{
-    const bool on = tx_on || ext_tx;
-    muted = on;
-    set_label(b_trx, on ? (tx_on ? "TX" : "TX (RADIO)") : "RX");
-    set_class(b_trx, "rx", !on);
-    set_class(b_trx, "tx", on);
-    freq->tx = meter->tx = on;
-    apply_all();                           // the readout moves to the TX VFO in split
-    meter->queue_draw();
+    scope->snap_floor();
 }
 
 // ---- keyboard --------------------------------------------------------------------------
@@ -1555,320 +690,20 @@ bool Panel::on_key(guint keyval, GdkModifierType state)
     if (state & (GDK_CONTROL_MASK | GDK_ALT_MASK))
         return false;
     const char *raw = gdk_keyval_name(keyval);
-    const std::string name = raw ? raw : "";
+    std::string name = raw ? raw : "";
+    // the number pad types digits too
     std::string ch = name.rfind("KP_", 0) == 0 ? name.substr(3) : name;
     if (ch == "period" || ch == "Decimal" || ch == "comma")
         ch = ".";
-    if (ch.size() == 1 && (g_ascii_isdigit(ch[0]) || ch[0] == '.')) {
-        entry = entry.value_or("") + ch;
-    } else if (name == "BackSpace" && entry) {
-        entry->pop_back();
-        if (entry->empty())
-            entry.reset();
-    } else if (name == "Escape") {
-        if (!entry) {
-            set_tx(false);
-            stop_cw();
-        }
-        entry.reset();
-    } else if (name.size() == 2 && name[0] == 'F' && name[1] >= '1' && name[1] < '1' + CW_MEMORIES) {
-        send_cw_memory(name[1] - '1');
-    } else if ((name == "Return" || name == "KP_Enter") && entry) {
-        char *end = nullptr;
-        const double v = g_ascii_strtod(entry->c_str(), &end);
-        if (end != entry->c_str() && *end == '\0') {
-            const bool mhz = entry->find('.') != std::string::npos || v < 100;
-            set_freq(v * (mhz ? 1e6 : 1e3));
-        }
-        entry.reset();
-    } else if (name == "Right" || name == "Left") {
-        tune(step() * (name == "Right" ? 1.0 : -1.0));
-    } else if (name == "Up" || name == "Down") {
-        tune(step() * (name == "Up" ? 10.0 : -10.0));
-    } else {
+    if (ch.size() == 1 && (g_ascii_isdigit(ch[0]) || ch[0] == '.'))
+        name = ch;
+    else if (name == "KP_Enter")
+        name = "Return";
+    if (!press(name))
         return false;
-    }
     freq->entry = entry;
     freq->queue_draw();
     return true;
-}
-
-// ---- connection ------------------------------------------------------------------------
-
-void Panel::stop_sim()
-{
-    if (sim > 0) {
-        kill(sim, SIGTERM);
-        waitpid(sim, nullptr, 0);
-    }
-    sim = 0;
-    if (sim_fd_ >= 0)
-        close(sim_fd_);
-    sim_fd_ = -1;
-}
-
-void Panel::disconnect()
-{
-    set_tx(false);
-    std::shared_ptr<Radio> old;
-    {
-        std::lock_guard<std::mutex> g(radio_lock_);
-        old.swap(radio);
-    }
-    if (old)
-        old->close();
-    stop_sim();
-    info.reset();
-    status = "Not connected";
-    scope->message = "NOT CONNECTED";
-    apply_caps();
-}
-
-void Panel::connect(const std::string &addr, int port, const std::optional<RadioInfo> &info_,
-                    bool keep_sim, const std::string &audio_in, const std::string &audio_out)
-{
-    if (addr.empty())
-        return;
-    const std::optional<RadioInfo> known = info_;      // may refer to this->info
-    const pid_t keep = keep_sim ? sim : 0;
-    const int keep_fd = keep_sim ? sim_fd_ : -1;
-    if (keep_sim) {
-        sim = 0;
-        sim_fd_ = -1;
-    }
-    disconnect();
-    sim = keep;
-    sim_fd_ = keep_fd;
-    if (!sim) {
-        cfg["radio"] = addr;
-        gtk_editable_set_text(GTK_EDITABLE(addr_entry), addr.c_str());
-    }
-    info = known;
-    conn_t_ = monotonic();
-    const RadioAddr where = parse_radio(addr);
-    const std::string what = where.qmx ? "QMX" : addr;
-    status = "Connecting to " + what + "…";
-    scope->message = "WAITING FOR " + what;
-
-    std::shared_ptr<Radio> r;
-    Fn open;
-    if (where.qmx) {
-        auto q = std::make_shared<QmxRadio>();
-        q->usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
-        q->caps.smeter_cal = cfg["qmx_smeter_cal"].num(q->caps.smeter_cal);
-        std::weak_ptr<Radio> weak = q;
-        q->on_panel = [this, alive = alive_, weak](std::optional<int64_t> f, std::optional<Mode> m) {
-            idle(alive, [this, weak, f, m] {
-                if (auto same = weak.lock())
-                    on_panel(same, f, m);
-            });
-        };
-        const std::string in = !audio_in.empty() ? audio_in : cfg["qmx_audio_in"].str();
-        const std::string out = !audio_out.empty() ? audio_out : cfg["qmx_audio_out"].str();
-        // plain "qmx" means the port chosen in the QMX settings (or the first one found)
-        const std::string target = !where.target.empty() || sim ? where.target : cfg["qmx_port"].str();
-        open = [q, target, in, out] { q->open(target, in, out); };
-        r = q;
-    } else {
-        auto h = std::make_shared<HpsdrRadio>();
-        h->rate = rate();
-        open = [h, addr, port] { h->open(addr, port); };
-        r = h;
-    }
-    r->on_iq = [this](int rate_, std::vector<cfloat> &&iq) { on_iq(rate_, std::move(iq)); };
-    {
-        std::lock_guard<std::mutex> g(radio_lock_);
-        radio = r;
-    }
-    apply_radio();
-    try {
-        open();
-    } catch (const IoError &e) {
-        {
-            std::lock_guard<std::mutex> g(radio_lock_);
-            radio.reset();
-        }
-        status = "Cannot reach " + what + ": " + e.what();
-        scope->message = "NOT CONNECTED";
-        apply_caps();
-        return;
-    }
-    apply_caps();
-    if (!known && !where.qmx) {            // ask the radio what it is, off the GTK thread
-        std::thread([this, alive = alive_, addr, port, r] {
-            std::vector<hpsdr::Found> found = hpsdr::discover({addr}, port, 0.5);
-            if (found.empty())
-                return;
-            RadioInfo i{found[0].name, found[0].version, ""};
-            idle(alive, [this, r, i] {
-                if (radio == r)
-                    info = i;
-            });
-        }).detach();
-    }
-}
-
-void Panel::search()
-{
-    disconnect();
-    status = "Searching for a radio…";
-    scope->message = "SEARCHING";
-    std::thread([this, alive = alive_] {
-        std::vector<hpsdr::Found> found = hpsdr::discover();
-        std::vector<qmx::Port> usb = qmx::find();
-        idle(alive, [this, found, usb] {
-            if (radio)
-                return;
-            // with both kinds present, go back to the kind used last time
-            if (!usb.empty() && (found.empty() || parse_radio(cfg["radio"].str()).qmx)) {
-                connect("qmx:" + usb[0].tty);
-            } else if (!found.empty()) {
-                connect(found[0].addr, found[0].port,
-                        RadioInfo{found[0].name, found[0].version, ""});
-            } else {
-                status = "No radio found — use RADIO to enter an address or start the demo";
-                scope->message = "NO RADIO FOUND";
-            }
-        });
-    }).detach();
-}
-
-void Panel::start_demo(const std::string &kind)
-{
-    disconnect();
-    const int port = free_udp_port();
-    const char *failed = "Could not start the simulator (rigface-sim)";
-    if (kind == "qmx") {                   // CAT on a pty, the "sound card" over UDP
-        sim = spawn_sim({"--qmx", "--iq-port", std::to_string(port)}, &sim_fd_);
-        const std::string tty = sim ? read_line(sim_fd_, 3.0) : "";
-        if (tty.empty()) {
-            stop_sim();
-            status = failed;
-            return;
-        }
-        connect("qmx:" + tty, hpsdr::PORT, std::nullopt, true,
-                "udpsrc address=127.0.0.1 port=" + std::to_string(port)
-                    + " caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved",
-                "fakesink");
-        return;
-    }
-    sim = spawn_sim({"--host", "127.0.0.1", "--port", std::to_string(port)}, nullptr);
-    if (!sim) {
-        status = failed;
-        return;
-    }
-    connect("127.0.0.1", port, RadioInfo{"Demo radio", 0, ""}, true);
-}
-
-// ---- QMX settings ----------------------------------------------------------------------
-
-QmxSettings Panel::qmx_settings()
-{
-    QmxSettings s;
-    s.port = cfg["qmx_port"].str();
-    s.usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
-    s.iq_swap = cfg["qmx_iq_swap"].boolean();
-    s.smeter_cal = cfg["qmx_smeter_cal"].num(qmx::caps().smeter_cal);
-    s.mic_gain = cfg["mic_gain"].num(4.0);
-    s.audio_in = cfg["qmx_audio_in"].str();
-    s.audio_out = cfg["qmx_audio_out"].str();
-    s.keyer_port = cfg["keyer_port"].str();
-    s.keyer_mode = keyer::mode_from(cfg["keyer_mode"].str()).value_or(keyer::Mode::IAMBIC_B);
-    s.keyer_wpm = cfg["keyer_wpm"].num(20.0);
-    s.keyer_swap = cfg["keyer_swap"].boolean();
-    return s;
-}
-
-void Panel::apply_qmx_settings(const QmxSettings &s, bool connect_now)
-{
-    const QmxSettings old = qmx_settings();
-    const bool rewire = s.port != old.port || s.usb_tx_audio != old.usb_tx_audio
-                        || s.audio_in != old.audio_in || s.audio_out != old.audio_out;
-    cfg["qmx_port"] = s.port;
-    cfg["qmx_usb_tx_audio"] = s.usb_tx_audio;
-    cfg["qmx_iq_swap"] = s.iq_swap;
-    cfg["qmx_smeter_cal"] = s.smeter_cal;
-    cfg["mic_gain"] = s.mic_gain;
-    cfg["qmx_audio_in"] = s.audio_in;
-    cfg["qmx_audio_out"] = s.audio_out;
-    cfg["keyer_port"] = s.keyer_port;
-    cfg["keyer_mode"] = keyer::mode_name(s.keyer_mode);
-    cfg["keyer_wpm"] = s.keyer_wpm;
-    cfg["keyer_swap"] = s.keyer_swap;
-    save_config();
-    show_cw_keys();
-    if (s.keyer_port != old.keyer_port || s.keyer_mode != old.keyer_mode
-        || s.keyer_wpm != old.keyer_wpm || s.keyer_swap != old.keyer_swap || !paddle_error.empty()) {
-        paddle_error = start_paddle();
-        if (!paddle_error.empty())
-            std::fprintf(stderr, "%s\n", paddle_error.c_str());
-    }
-
-    const bool on_qmx = radio && std::strcmp(radio->caps.kind, "qmx") == 0;
-    if (connect_now || (on_qmx && rewire && !sim)) {
-        connect("qmx");
-    } else if (on_qmx) {                   // the rest takes effect at once
-        radio->caps.smeter_cal = s.smeter_cal;
-        apply_caps();                      // ... the keyer speed (KS) too
-    } else {
-        apply_all();                       // the microphone gain is shared with other radios
-    }
-}
-
-std::optional<double> Panel::calibrate_smeter(double ref_dbm)
-{
-    const std::shared_ptr<Radio> r = radio;
-    if (!r || !r->streaming || std::strcmp(r->caps.kind, "qmx") != 0 || tx_on || ext_tx
-        || r->adc_overflow || levels_.size() < 10)
-        return std::nullopt;
-    // the median of the last second, not one reading: the level follows peaks at once
-    std::vector<double> lv(levels_.begin(), levels_.end());
-    std::nth_element(lv.begin(), lv.begin() + lv.size() / 2, lv.end());
-    const double level = lv[lv.size() / 2];
-    // the meter shows level_dbfs - gain + smeter_cal (see tick())
-    const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
-    const double cal = std::round((ref_dbm - (level - gain)) * 10.0) / 10.0;
-    cfg["qmx_smeter_cal"] = cal;
-    r->caps.smeter_cal = cal;
-    save_config();
-    return cal;
-}
-
-// ---- CW key ------------------------------------------------------------------------------
-
-std::string Panel::start_paddle()
-{
-    paddle.reset();
-    const std::string port = cfg["keyer_port"].str();
-    if (port.empty())
-        return "";
-    // the QMX keys or PTTs from DTR if it is set to: never hold its own port's lines up
-    std::vector<std::string> qmx_ports = {cfg["qmx_port"].str()};
-    for (const qmx::Port &p : qmx::find())
-        qmx_ports.push_back(p.tty);
-    if (std::find(qmx_ports.begin(), qmx_ports.end(), port) != qmx_ports.end())
-        return "CW key: " + port + " is the QMX's own port, not a separate adapter";
-    try {
-        paddle = std::make_unique<keyer::Paddle>(
-            port, keyer::mode_from(cfg["keyer_mode"].str()).value_or(keyer::Mode::IAMBIC_B),
-            cfg["keyer_wpm"].num(20.0), cfg["keyer_swap"].boolean(),
-            [this](bool down) { on_paddle(down); });
-    } catch (const std::exception &e) {
-        return std::string("CW key: ") + e.what();
-    }
-    return "";
-}
-
-void Panel::on_paddle(bool down)           // the paddle's thread
-{
-    std::shared_ptr<Radio> r;
-    {
-        std::lock_guard<std::mutex> g(radio_lock_);
-        r = radio;
-    }
-    // only in CW, and not over the panel's own transmission; key up always goes through
-    if (r && (!down || (!tx_on && r->mode() == Mode::CW)))
-        r->cw_key(down);
 }
 
 namespace {
@@ -2177,90 +1012,14 @@ void Panel::show_qmx_settings()
 
 // ---- the QMX's own features ------------------------------------------------------------
 
-std::shared_ptr<QmxRadio> Panel::qmx_radio() const
-{
-    return std::dynamic_pointer_cast<QmxRadio>(radio);
-}
-
-std::string Panel::cw_memory_label(int n)
-{
-    const Json &m = cfg.get("cw_mem").at(size_t(n));
-    const std::string label = trim(m.at(0).str());
-    return !label.empty() ? label : trim(m.at(1).str()).substr(0, 8);
-}
-
-std::string Panel::cw_memory_text(int n)
-{
-    std::string text = cfg.get("cw_mem").at(size_t(n)).at(1).str();
-    const std::string call = trim(cfg["cw_call"].str());
-    for (size_t at; (at = text.find("{CALL}")) != std::string::npos;)
-        text.replace(at, 6, call);
-    return qmx::cw_text(text);
-}
-
-bool Panel::send_cw_memory(int n)
-{
-    const std::shared_ptr<QmxRadio> q = qmx_radio();
-    if (n < 0 || n >= CW_MEMORIES || !q || !q->streaming || vfo_mode() != Mode::CW || tx_on)
-        return false;
-    if (cfg.get("cw_mem").at(size_t(n)).at(1).str().find("{CALL}") != std::string::npos
-        && trim(cfg["cw_call"].str()).empty()) {
-        cw_error = "CW memories: set your callsign (RADIO → CW memories…)";
-        return false;
-    }
-    cw_error.clear();
-    if (!q->send_cw(cw_memory_text(n)))
-        return false;
-    cw_mem_on_ = n;
-    show_cw_keys();
-    return true;
-}
-
-void Panel::stop_cw()
-{
-    if (const std::shared_ptr<QmxRadio> q = qmx_radio(); q && q->cw_sending)
-        q->stop_cw();
-}
-
-void Panel::set_cw_wpm(int wpm)
-{
-    wpm = std::clamp(wpm, 5, 60);
-    if (wpm == cfg["keyer_wpm"].integer(20))
-        return;
-    cfg["keyer_wpm"] = wpm;
-    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
-        q->cw_wpm = wpm;
-    if (paddle)                            // the paddle's keyer goes the same speed
-        if (paddle_error = start_paddle(); !paddle_error.empty())
-            std::fprintf(stderr, "%s\n", paddle_error.c_str());
-    show_cw_keys();
-}
-
-void Panel::cycle_wpm()
-{
-    const int now = int(cfg["keyer_wpm"].integer(20));
-    for (int w : CW_SPEEDS)
-        if (w > now) {
-            set_cw_wpm(w);
-            return;
-        }
-    set_cw_wpm(CW_SPEEDS[0]);
-}
-
 void Panel::show_cw_keys()
 {
     for (int i = 0; i < CW_MEMORIES && size_t(i) < cw_keys.size(); ++i) {
         set_label(cw_keys[size_t(i)].value, cw_memory_label(i));
-        set_class(cw_keys[size_t(i)].button, "on", i == cw_mem_on_);
+        set_class(cw_keys[size_t(i)].button, "on", i == cw_memory_on());
     }
     set_label(k_wpm.value, fmt("%d", int(cfg["keyer_wpm"].integer(20))));
-    set_class(k_cwstop.button, "on", cw_mem_on_ >= 0);
-}
-
-void Panel::reset_swr()
-{
-    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
-        q->reset_swr();
+    set_class(k_cwstop.button, "on", cw_memory_on() >= 0);
 }
 
 void Panel::show_cw_memories()
@@ -2311,74 +1070,6 @@ void Panel::show_cw_memories()
         gtk_window_destroy(GTK_WINDOW(win));
     });
     gtk_window_present(GTK_WINDOW(d.win));
-}
-
-void Panel::read_qmx_menu(std::function<void(bool ok)> done)
-{
-    const std::shared_ptr<QmxRadio> q = qmx_radio();
-    if (!q || !q->streaming) {
-        done(false);
-        return;
-    }
-    auto reader = std::make_shared<qmx::MenuReader>();
-    q->post(
-        [this, alive = alive_, reader, done](QmxRadio::Cat &cat) {
-            if (reader->step(cat.query))
-                return true;
-            idle(alive, [this, reader, done] {
-                qmx_menu = reader->items;
-                done(true);
-            });
-            return false;
-        },
-        [alive = alive_, done] { idle(alive, [done] { done(false); }); });
-}
-
-void Panel::write_qmx_menu(const std::vector<std::pair<qmx::MenuItem, std::string>> &changes,
-                           std::function<void(std::map<std::string, std::string>,
-                                              std::vector<std::string>)> done)
-{
-    const std::shared_ptr<QmxRadio> q = qmx_radio();
-    if (!q) {
-        std::vector<std::string> all;
-        for (const auto &c : changes)
-            all.push_back(c.first.path);
-        done({}, all);
-        return;
-    }
-    q->post(
-        [this, alive = alive_, changes, done](QmxRadio::Cat &cat) {
-            std::map<std::string, std::string> values;
-            std::vector<std::string> refused;
-            for (const auto &[item, value] : changes) {
-                bool ok = false;
-                std::string now = item.value;
-                for (const std::string &cmd : qmx::menu_set_commands(item, value)) {
-                    cat.set(cmd);
-                    now = cat.query("MM" + item.path).value_or(now);
-                    if ((ok = g_ascii_strcasecmp(now.c_str(), value.c_str()) == 0))
-                        break;
-                }
-                values[item.path] = now;
-                if (!ok)
-                    refused.push_back(item.path);
-            }
-            if (refused.size() < changes.size())
-                cat.set("MU");             // into effect now, whatever "MM Effect" says
-            idle(alive, [this, values, refused, done] {
-                for (qmx::MenuItem &m : qmx_menu)
-                    if (auto v = values.find(m.path); v != values.end())
-                        m.value = v->second;
-                done(values, refused);
-            });
-            return false;
-        },
-        [alive = alive_, changes, done] {
-            std::vector<std::string> all;
-            for (const auto &c : changes)
-                all.push_back(c.first.path);
-            idle(alive, [done, all] { done({}, all); });
-        });
 }
 
 namespace {
@@ -2591,39 +1282,6 @@ void Panel::show_qmx_menu()
 
 // ---- speaker and microphone -------------------------------------------------------------
 
-void Panel::open_audio()
-{
-    std::unique_ptr<AudioOut> out;
-    try {
-        out = std::make_unique<AudioOut>(!args.audio_sink.empty() ? args.audio_sink
-                                                                  : cfg["audio_sink"].str());
-    } catch (const AudioError &e) {
-        std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
-    }
-    {
-        std::lock_guard<std::mutex> g(audio_lock_);
-        audio.swap(out);
-    }
-    out.reset();                           // the old one, outside the lock
-    if (mic)
-        mic->stop();
-    mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); },
-                                  cfg["audio_source"].str());
-}
-
-void Panel::apply_audio_settings(const std::string &sink, const std::string &source)
-{
-    if (sink == cfg["audio_sink"].str() && source == cfg["audio_source"].str()
-        && args.audio_sink.empty())
-        return;
-    cfg["audio_sink"] = sink;
-    cfg["audio_source"] = source;
-    args.audio_sink.clear();               // chosen here: the command line no longer applies
-    save_config();
-    set_tx(false);                         // the microphone is about to be replaced
-    open_audio();
-}
-
 void Panel::show_audio_settings()
 {
     if (settings_win) {
@@ -2659,104 +1317,15 @@ void Panel::show_audio_settings()
     gtk_window_present(GTK_WINDOW(d.win));
 }
 
-// ---- TX meter: drive and ALC, and the transmitted spectrum ---------------------------------
-
-void Panel::show_tx_meter(const std::shared_ptr<Radio> &r)
-{
-    const bool visible = gtk_widget_get_visible(txscope->widget);
-    const std::optional<TxMonitor> m = tx_on ? r->tx_monitor(visible) : std::nullopt;
-    if (!m) {
-        meter->drive.reset();
-        drv_peak_ = alc_hold_ = 0.0;
-        if (txscope->live) {
-            txscope->live = false;
-            txscope->queue_draw();
-        }
-        return;
-    }
-    // DRV: the RF envelope out of the radio, of what full drive and a
-    // full-scale DAC would give; held peaks fall back at 0.5/s and 10 dB/s
-    const double drv = std::clamp(m->peak * m->drive, 0.0, 1.0);
-    drv_peak_ = std::max(drv, drv_peak_ - 0.5 * 0.033);
-    alc_hold_ = std::max(m->alc_db, alc_hold_ - 10.0 * 0.033);
-    Meter::Drive d{drv, drv_peak_, alc_hold_, std::nullopt};
-    if (!std::isnan(m->fwd_sensor))        // the radio's own sensors, if it has them
-        d.text = fmt("FWD %d%%  REF %d%%", int(std::lround(m->fwd_sensor * 100)),
-                     int(std::lround(m->rev_sensor * 100)));
-    meter->drive = d;
-    if (visible) {
-        txscope->live = true;
-        txscope->push(m->spectrum, m->rate);
-    }
-}
-
 // ---- spots: POTA and DX cluster ------------------------------------------------------------
-
-void Panel::start_spots()
-{
-    pota_feed->stop();
-    cluster_feed->stop();
-    pota_error.clear();
-    cluster_error.clear();
-    if (cfg["spots_pota"].boolean())
-        pota_feed->start_pota();
-    const std::string where = trim(cfg["spots_cluster"].str());
-    if (!where.empty()) {
-        std::string host;
-        int port = 0;
-        std::string call = trim(cfg["spots_call"].str());
-        if (call.empty())
-            call = trim(cfg["cw_call"].str());
-        if (!spots::parse_host_port(where, host, port))
-            cluster_error = "DX cluster: " + where + " is not host:port";
-        else if (call.empty())
-            cluster_error = "DX cluster: set your callsign (Spots…) to log in";
-        else
-            cluster_feed->start_cluster(host, port, call);
-    }
-    // what an earlier source left behind goes with it
-    spot_list.erase(std::remove_if(spot_list.begin(), spot_list.end(),
-                                   [this](const spots::Spot &sp) {
-                                       return sp.pota ? !pota_feed->running() : !cluster_feed->running();
-                                   }),
-                    spot_list.end());
-    show_spots();
-}
-
-void Panel::on_spots(std::vector<spots::Spot> fresh, bool replace)
-{
-    const int64_t now = g_get_real_time() / 1000000;
-    if (replace)                           // the POTA feed is the whole list of activations
-        spot_list.erase(std::remove_if(spot_list.begin(), spot_list.end(),
-                                       [](const spots::Spot &sp) { return sp.pota; }),
-                        spot_list.end());
-    const int64_t age = std::clamp<int64_t>(cfg["spots_age"].integer(15), 1, 240) * 60;
-    spots::merge(spot_list, fresh, now, age);
-    show_spots();
-}
 
 void Panel::show_spots()
 {
-    const int64_t now = g_get_real_time() / 1000000;
-    const int64_t age = std::clamp<int64_t>(cfg["spots_age"].integer(15), 1, 240) * 60;
-    spots::merge(spot_list, {}, now, age);         // expire old cluster spots
+    const int64_t at = unix_now();
     scope->spots.clear();
     for (const spots::Spot &sp : spot_list)
-        scope->spots.push_back({sp.freq, sp.call, spots::describe(sp, now), sp.pota});
+        scope->spots.push_back({sp.freq, sp.call, spots::describe(sp, at), sp.pota});
     scope->queue_draw();
-}
-
-void Panel::tune_spot(size_t n)
-{
-    if (n >= spot_list.size())
-        return;
-    const spots::Spot sp = spot_list[n];
-    if (sp.mode && caps().has_mode(*sp.mode))
-        vfo()["mode"] = mode_name(*sp.mode);
-    set_freq(sp.freq);
-    notice = sp.call + (sp.ref.empty() ? "" : "  " + sp.ref) + (sp.text.empty() ? "" : "  " + sp.text);
-    notice_until = monotonic() + 6.0;
-    set_label(status_label, notice);
 }
 
 void Panel::show_spots_settings()
@@ -2805,133 +1374,19 @@ void Panel::show_spots_settings()
     gtk_window_present(GTK_WINDOW(d.win));
 }
 
-// ---- transverters and per-band RF gain ----------------------------------------------------
+// ---- transverters --------------------------------------------------------------------------
 
-std::vector<Xvtr> Panel::transverters()
-{
-    std::vector<Xvtr> out;
-    const Json &list = cfg.get("xvtr");
-    for (size_t i = 0; i < list.size() && out.size() < size_t(MAX_XVTRS); ++i) {
-        const Json &e = list.at(i);
-        Xvtr x;
-        x.name = trim(e.get("name").str());
-        x.rf_lo = e.get("rf_lo").integer();
-        x.rf_hi = e.get("rf_hi").integer();
-        x.lo = e.get("lo").integer();
-        x.tx = e.get("tx").boolean(true);
-        if (!x.name.empty() && x.rf_hi > x.rf_lo && x.lo > 0 && x.lo < x.rf_lo)
-            out.push_back(x);
-    }
-    return out;
-}
-
-std::optional<Xvtr> Panel::xvtr_at(int64_t f)
-{
-    for (const Xvtr &x : transverters())
-        if (x.has(f))
-            return x;
-    return std::nullopt;
-}
-
-int64_t Panel::clamp_freq(int64_t f, std::optional<int64_t> from)
-{
-    if (xvtr_at(f))
-        return f;
-    const Caps c = caps();
-    if (c.freq_lo <= f && f <= c.freq_hi)
-        return f;
-    if (from)                              // tuning off the end of a transverter's band
-        if (const std::optional<Xvtr> x = xvtr_at(*from))
-            return std::clamp(f, x->rf_lo, x->rf_hi);
-    return std::clamp<int64_t>(f, c.freq_lo, c.freq_hi);
-}
-
-std::string Panel::band_name(int64_t f)
-{
-    if (const std::optional<Xvtr> x = xvtr_at(f))
-        return x->name;
-    const char *b = band_of(double(f));
-    return b ? b : "";
-}
-
-std::string Panel::set_transverters(const std::vector<Xvtr> &list)
-{
-    const Caps c = caps();
-    std::vector<std::string> names;
-    for (const Xvtr &x : list) {
-        const std::string n = x.name.empty() ? "a transverter" : x.name;
-        if (x.name.empty())
-            return "Every transverter needs a name (its band key).";
-        for (const Band &b : BANDS)
-            if (x.name == b.name)
-                return x.name + " is already an HF band key; call it e.g. " + x.name + "m.";
-        if (std::find(names.begin(), names.end(), x.name) != names.end())
-            return "Two transverters are called " + x.name + ".";
-        names.push_back(x.name);
-        if (x.rf_hi <= x.rf_lo)
-            return n + ": the band's top must be above its bottom.";
-        if (x.lo <= 0 || x.lo >= x.rf_lo)
-            return n + ": the LO must be below the band (RF = IF + LO).";
-        if (x.rf_lo - x.lo < c.freq_lo || x.rf_hi - x.lo > c.freq_hi)
-            return n + fmt(": its IF, %s to %s, is outside what the radio tunes (%s to %s).",
-                           fmt_freq(x.rf_lo - x.lo).c_str(), fmt_freq(x.rf_hi - x.lo).c_str(),
-                           fmt_freq(c.freq_lo).c_str(), fmt_freq(c.freq_hi).c_str());
-        if (x.rf_lo <= c.freq_hi)
-            return n + ": the band overlaps what the radio tunes directly.";
-        for (const Xvtr &o : list)
-            if (&o != &x && o.rf_lo <= x.rf_hi && x.rf_lo <= o.rf_hi)
-                return x.name + " and " + o.name + " overlap.";
-    }
-    Json::Array arr;
-    for (const Xvtr &x : list) {
-        Json e{Json::Object()};
-        e["name"] = x.name;
-        e["rf_lo"] = x.rf_lo;
-        e["rf_hi"] = x.rf_hi;
-        e["lo"] = x.lo;
-        e["tx"] = x.tx;
-        arr.push_back(e);
-    }
-    cfg["xvtr"] = Json(arr);
-    save_config();
-    apply_transverters();
-    apply_caps();
-    return "";
-}
-
-void Panel::apply_transverters()
+void Panel::transverters_changed()
 {
     for (auto &[name, k] : xvtr_keys)
         gtk_box_remove(GTK_BOX(band_row_), k.button);
     xvtr_keys.clear();
-    std::vector<PlanSegment> plan = band_plan();
     for (const Xvtr &x : transverters()) {
         const std::string name = x.name;
         xvtr_keys.emplace_back(name, key(name, [this, name] { select_band(name); }, nullptr, {"xvtr"}));
         gtk_box_append(GTK_BOX(band_row_), xvtr_keys.back().second.button);
-        plan.push_back({double(x.rf_lo), double(x.rf_hi), PlanSegment::BAND});
     }
-    scope->band_plan = plan;
-}
-
-/// Each band keeps its own RF gain (preamp / attenuation): moving to another
-/// band stores the gain of the one left and brings back the new one's.
-void Panel::follow_band_gain()
-{
-    const std::string band = band_name(vfo()["freq"].integer());
-    if (band == gain_band_)
-        return;
-    if (!gain_band_.empty())
-        cfg["band_rf"][gain_band_] = int(cfg["rf_gain"].integer());
-    gain_band_ = band;
-    const Json &saved = cfg["band_rf"].get(band);
-    if (band.empty() || !saved.is_number())
-        return;
-    const int g = int(std::clamp<int64_t>(saved.integer(), -12, 48));
-    cfg["rf_gain"] = g;
-    syncing_gain_ = true;
-    gtk_range_set_value(GTK_RANGE(sliders["rf_gain"]), g);
-    syncing_gain_ = false;
+    scope->band_plan = band_plan();
 }
 
 void Panel::show_transverters()
@@ -3012,146 +1467,41 @@ void Panel::show_transverters()
     gtk_window_present(GTK_WINDOW(d.win));
 }
 
-// ---- streaming -------------------------------------------------------------------------
-
-void Panel::on_iq(int rate_, std::vector<cfloat> &&iq)      // radio's thread
-{
-    {
-        std::lock_guard<std::mutex> g(q_lock_);
-        if (q_.size() >= QUEUE_MAX)
-            return;                        // the DSP thread is behind: drop the block
-        q_.emplace_back(rate_, std::move(iq));
-    }
-    q_cond_.notify_one();
-}
-
-void Panel::dsp_loop()
-{
-    for (;;) {
-        std::pair<int, std::vector<cfloat>> item;
-        {
-            std::unique_lock<std::mutex> g(q_lock_);
-            q_cond_.wait(g, [this] { return q_stop_ || !q_.empty(); });
-            if (q_stop_)
-                return;
-            item = std::move(q_.front());
-            q_.pop_front();
-        }
-        const std::vector<float> out = rx.process(item.first, std::move(item.second));
-        std::lock_guard<std::mutex> g(audio_lock_);
-        if (audio && !muted && !out.empty())
-            audio->write(out.data(), out.size());
-    }
-}
-
-void Panel::on_mic(const float *samples, size_t n)          // GStreamer thread
-{
-    std::shared_ptr<Radio> r;
-    {
-        std::lock_guard<std::mutex> g(radio_lock_);
-        r = radio;
-    }
-    if (r && tx_on)
-        r->send_mic(samples, n);
-}
+// ---- the clock --------------------------------------------------------------------------
 
 bool Panel::tick()
 {
-    ++ticks_;
-    const std::shared_ptr<Radio> r = radio;
-    const bool live = r && r->streaming;
-    if (live != scope->live) {
-        scope->live = live;
-        scope->queue_draw();
-    }
-    if (r && r->if_offset != offset_)      // the radio moved its LO (QMX in CW)
-        apply_all();
-    if (const bool ext = live && r->hw_tx && !tx_on; ext != ext_tx) {
-        ext_tx = ext;                      // keyed (or released) at the radio itself
-        show_tx();
-    }
-    const std::shared_ptr<QmxRadio> q = qmx_radio();
-    gtk_widget_set_visible(swr_bar, live && q && q->swr_locked);
-    const bool rit = live && q && q->rit_on;
-    gtk_widget_set_visible(b_rit, rit);
-    if (rit)
-        set_label(b_rit, fmt("RIT %+d", q->rit.load()));
-    if (cw_mem_on_ >= 0 && !(q && q->cw_sending)) {
-        cw_mem_on_ = -1;
-        show_cw_keys();
-    }
-    if (live) {
-        if (rx.rate == scope->rate) {
-            std::vector<float> power = rx.spectrum();
-            scope->push(power);
-            // zero-beat's spectrum: start over when the I/Q centre or the span moves
-            const int64_t centre = vfo()["freq"].integer() - offset_;
-            if (centre != spot_center_ || rx.rate != spot_rate_ || spot_.size() != power.size()) {
-                spot_ = std::move(power);
-                spot_center_ = centre;
-                spot_rate_ = rx.rate;
-                spot_frames_ = 0;
-            } else {
-                for (size_t i = 0; i < spot_.size(); ++i)
-                    spot_[i] = std::max(power[i], spot_[i] * 0.9f);
-                ++spot_frames_;
+    const bool slow = PanelCore::tick();
+    sync_scope();
+    gtk_widget_set_visible(swr_bar, now.swr_locked);
+    gtk_widget_set_visible(b_rit, now.rit.has_value());
+    if (now.rit)
+        set_label(b_rit, fmt("RIT %+d", *now.rit));
+    if (now.live) {
+        meter->dbm = now.dbm;
+        meter->po = now.po;
+        meter->po_text = now.po_text;
+        if (now.drive) {
+            meter->drive = Meter::Drive{now.drive->drv, now.drive->drv_peak, now.drive->alc_db,
+                                        now.drive->text};
+        } else {
+            meter->drive.reset();
+            if (txscope->live) {
+                txscope->live = false;
+                txscope->queue_draw();
             }
         }
-        const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
-        meter->dbm = rx.level_dbfs - gain + r->caps.smeter_cal;
-        levels_.push_back(rx.level_dbfs);
-        if (levels_.size() > 30)
-            levels_.pop_front();
-        show_tx_meter(r);
-        if (r->caps.max_power > 0) {       // the radio measures its own output
-            const double fwd = r->fwd_power, swr = r->swr;
-            const double w = std::isnan(fwd) ? 0.0 : fwd;
-            meter->po = w / r->caps.max_power;
-            meter->po_text = fmt("%.1f W", w)
-                             + (std::isnan(swr) || swr == 0 ? "" : fmt("   SWR %.2f", swr));
-        } else {
-            meter->po = cfg["power"].num() / 100.0;
-            meter->po_text.reset();
-        }
         meter->queue_draw();
-    } else {
-        levels_.clear();
-        if (tx_on)
-            set_tx(false);
     }
-    if (tx_on && monotonic() - tx_since > TX_TIMEOUT)
-        set_tx(false);
-    if (ticks_ % 300 == 0 && !spot_list.empty())
-        show_spots();                      // ages move on; old cluster spots go
-    if (ticks_ % 8 == 0) {
-        GDateTime *now = g_date_time_new_now_utc();
-        char *text = g_date_time_format(now, "%H:%M:%S UTC");
+    if (slow) {
+        GDateTime *utc = g_date_time_new_now_utc();
+        char *text = g_date_time_format(utc, "%H:%M:%S UTC");
         gtk_label_set_label(GTK_LABEL(clock), text);
         g_free(text);
-        g_date_time_unref(now);
-        const bool ovf = live && r->adc_overflow;
-        set_class(b_ovf, "warn", ovf);
-        set_class(b_ovf, "off", !ovf);
-        if (live) {
-            const RadioInfo i = info ? *info : r->info().value_or(RadioInfo{"Radio", 0, ""});
-            const std::string fw =
-                !i.fw.empty() ? i.fw : i.version ? fmt("%d.%d", i.version / 10, i.version % 10) : "";
-            status = (i.name.empty() ? "Radio" : i.name) + "  ·  "
-                     + (sim ? "simulated band" : r->label()) + (fw.empty() ? "" : "  ·  fw " + fw)
-                     + (paddle_error.empty() ? "" : "  ·  " + paddle_error)
-                     + (cw_error.empty() ? "" : "  ·  " + cw_error)
-                     + (pota_error.empty() ? "" : "  ·  " + pota_error)
-                     + (cluster_error.empty() ? "" : "  ·  " + cluster_error);
-        } else if (r && monotonic() - conn_t_ > 2.0) {
-            const std::string err = r->error();
-            status = !err.empty() ? err : "No response from " + r->label() + " — retrying";
-        }
-        if (paddle && !paddle->running()) {   // unplugged
-            paddle_error = "CW key: " + paddle->error();
-            std::fprintf(stderr, "%s\n", paddle_error.c_str());
-            paddle.reset();
-        }
-        set_label(status_label, monotonic() < notice_until ? notice : status);
+        g_date_time_unref(utc);
+        set_class(b_ovf, "warn", now.ovf);
+        set_class(b_ovf, "off", !now.ovf);
+        show_status();
     }
     return true;
 }
@@ -3160,39 +1510,12 @@ void Panel::on_close()
 {
     if (closed_)
         return;
-    closed_ = true;
-    rigctld->stop();
-    pota_feed->stop();
-    cluster_feed->stop();
-    paddle.reset();                        // its thread calls on_paddle()
     if (settings_win)
         gtk_window_destroy(GTK_WINDOW(settings_win));
-    disconnect();
-    *alive_ = false;
+    shutdown();                            // transmit off, radio closed, settings saved
     if (tick_id_)
         g_source_remove(tick_id_);
     tick_id_ = 0;
-    mic->stop();
-    {
-        std::lock_guard<std::mutex> g(audio_lock_);
-        if (audio)
-            audio->close();
-    }
-    save_config();
-}
-
-void Panel::save_config()
-{
-    const std::string path = config_path();
-    char *dir = g_path_get_dirname(path.c_str());
-    GError *err = nullptr;
-    if (g_mkdir_with_parents(dir, 0755) != 0)
-        std::fprintf(stderr, "could not save settings: %s\n", std::strerror(errno));
-    else if (!g_file_set_contents(path.c_str(), cfg.dump().c_str(), -1, &err)) {
-        std::fprintf(stderr, "could not save settings: %s\n", err->message);
-        g_error_free(err);
-    }
-    g_free(dir);
 }
 
 // ---- command line ----------------------------------------------------------------------

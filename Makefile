@@ -3,7 +3,8 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make test       the rigctld, DSP, keyer, QMX CAT and spot tests; no display or packages needed
+#   make test       the rigctld, DSP, keyer, QMX CAT and spot tests, and that the shared
+#                   operating logic builds without GTK; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make hwtest     build/hw_qmx, which tests a real QMX and TRANSMITS (macOS; see tests/hw_qmx.cpp)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
@@ -112,7 +113,13 @@ $(BUILD)/test_qmx: tests/test_qmx.cpp src/qmx_cat.cpp src/qmx_cat.h | $(BUILD)
 $(BUILD)/test_spots: tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp src/spots.h src/json.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp
 
-test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx $(BUILD)/test_spots
+# The operating logic (core.cpp) is shared with the iPad app, so it must not
+# need GTK or GStreamer: compiled here with neither on the include path.
+$(BUILD)/core_portable.stamp: src/core.cpp $(wildcard src/*.h) | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CPPFLAGS) -Isrc -fsyntax-only src/core.cpp
+	@touch $@
+
+test: $(BUILD)/core_portable.stamp $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx $(BUILD)/test_spots
 	$(BUILD)/test_rigctl
 	$(BUILD)/test_dsp
 	$(BUILD)/test_keyer
@@ -127,7 +134,7 @@ check: test $(BUILD)/smoke_gui
 hwtest: $(BUILD)/hw_qmx
 	@echo "Built $<. It TRANSMITS: dummy load on, then run it; stages are listed in tests/hw_qmx.cpp"
 
-$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_cat.o $(BUILD)/qmx_usb_mac.o $(BUILD)/audio.o $(BUILD)/radio.o
+$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(BUILD)/qmx_usb_mac.o $(BUILD)/audio.o $(BUILD)/radio.o
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) $(LDFLAGS) -o $@ $^ $(PKG_LIBS) $(OS_LIBS) -pthread -lm
 
 # --demo finds rigface-sim next to rigface, so both go in the same directory.

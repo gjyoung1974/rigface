@@ -9,10 +9,10 @@
 
 #include <gtk/gtk.h>
 
-namespace rigface {
+#include "plan.h"
+#include "scope_model.h"
 
-constexpr int BINS = 1024;                 // scope resolution (columns)
-constexpr int WF_ROWS = 240;               // waterfall history
+namespace rigface {
 
 /// Remembers the pointer position over a widget and accumulates smooth scrolling.
 class Pointer {
@@ -88,47 +88,24 @@ private:
 
 /// The transmitted signal's spectrum, a few kHz either side of the carrier:
 /// shows splatter from overdrive and how much of the voice band is used.
-class TxScope {
+class TxScope : public TxScopeModel {
 public:
     TxScope();
     TxScope(const TxScope &) = delete;
 
     GtkWidget *widget;
-    double span = 12000.0;                 // Hz shown, centred on the carrier
-    bool live = false;                     // transmitting; else the trace fades out
-    /// Feed one power spectrum (linear, DC centred, `rate` Hz wide; 1.0 = full scale).
     void push(const std::vector<float> &power, int rate);
     void clear();
-    std::optional<std::vector<double>> db; // the trace across the span, dBFS
     void queue_draw() { gtk_widget_queue_draw(widget); }
-
-    static constexpr int COLS = 240;
 
 private:
     void draw(cairo_t *cr, int w, int h);
-    std::optional<std::vector<double>> peak_;
-};
-
-/// A station spotted on a DX cluster or POTA, drawn as a flag on the scope.
-struct ScopeSpot {
-    double freq;                           // Hz
-    std::string call;
-    std::string info;                      // shown while the pointer is over it
-    bool pota = false;                     // a park activation (drawn green)
-};
-
-/// One stretch of the band plan drawn under the scope. BAND is a whole band
-/// (its edges); the others are sub-bands within it.
-struct PlanSegment {
-    enum Kind { BAND, CW, DIGI, PHONE };
-    double lo, hi;                         // Hz
-    Kind kind;
 };
 
 /// Spectrum scope with waterfall. Click to tune, drag to pan, scroll to step.
 /// Drag a passband edge to set the filter width, or the strip along the top of
 /// the passband to shift it; double-click that strip to restore the preset.
-class Scope {
+class Scope : public ScopeModel {
 public:
     using OnTune = std::function<void(double frequency_hz, bool snap)>;
     using OnStep = std::function<void(int n_steps)>;
@@ -136,8 +113,6 @@ public:
     Scope(const Scope &) = delete;
 
     GtkWidget *widget;
-    int rate = 192000;
-    int64_t center = 7100000;              // frequency in the middle of the display
     int mark = 0;                          // tuned frequency, Hz from the centre
     double pass_lo = 100, pass_hi = 3000;  // receiver passband
     /// The other VFO, drawn dashed: Hz from the centre and its passband; with
@@ -162,29 +137,15 @@ public:
     /// CW: the pitch in Hz, and a dashed zero-beat marker where a signal
     /// makes that tone (the dial: it reads the carrier). Empty: not CW.
     std::optional<int> cw_pitch;
-    /// The noise floor follows the median of the trace, and the waterfall's
-    /// darkest colour sits 3 dB under it; off, it stays where it was.
-    bool auto_floor = true;
-    /// Put the floor straight onto the current noise, rather than easing there.
-    void snap_floor() { snap_floor_ = true; }
     bool peak_hold = true;                 // the slowly decaying peak trace
-    double avg = 0.45;                     // trace smoothing: weight of each new frame
     bool live = false;
     std::string message = "NOT CONNECTED";
-    std::optional<std::vector<double>> db; // the trace, BINS values in dBFS
-    std::optional<std::vector<double>> peak;   // the peak-hold trace, likewise
-    double floor = -110.0;
     void queue_draw() { gtk_widget_queue_draw(widget); }
 
     void clear();
-    /// Feed one linear power spectrum (a multiple of BINS long).
     void push(const std::vector<float> &power);
-    /// Slide the history sideways so signals stay put when the VFO moves.
-    void retune(int64_t new_center);
 
-    static constexpr double PEAK_DECAY = 10.0;     // dB per second
     static constexpr int HANDLE_H = 14;            // the passband's shift strip, px
-    static constexpr double WF_BELOW = 3.0;        // waterfall black, dB under the floor
 
     double hz_per_px() const;
 
@@ -195,15 +156,8 @@ private:
 
     OnTune on_tune_;
     Pointer pointer_;
-    std::optional<std::vector<double>> avg_;
-    double frac_ = 0.0;
-    long tick_ = 0;
-    int64_t peak_t_ = 0;                   // when the peak trace last decayed, µs
     int spec_h_ = 0;                       // height of the spectrum at the last draw
     int64_t handle_click_t_ = 0;           // last click on the shift strip, µs
-    bool snap_floor_ = false;
-    std::vector<uint32_t> lut_;
-    std::vector<uint32_t> wf_;             // WF_ROWS x BINS, newest row first
     struct Drag {
         double x, y;
         int64_t center;

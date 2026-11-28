@@ -56,4 +56,8 @@ std::string describe(const Spot &s, int64_t now);
 /// "host:port" -> its parts; port defaults to 7300 (the usual for clusters).
 bool parse_host_port(const std::string &text, std::string &host, int &port);
 
+/// Telnet negotiation (IAC sequences) out of a DX cluster's stream; `reply`
+/// gets the answer to send back, which refuses every option.
+std::string strip_telnet(const std::string &in, std::string &reply);
+
 }  // namespace rigface::spots
