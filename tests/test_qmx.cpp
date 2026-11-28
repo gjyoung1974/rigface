@@ -2,6 +2,7 @@
 // a pretend menu (replies as in the CAT manual's examples); no radio needed.
 //
 //   make test
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -40,7 +41,15 @@ struct FakeMenu {
         {"MM1|1|1?", "7|6|100"},
         {"MM1|1|1", "DISABLED"},
         {"MM1|2?", "1|0|Reset"},
-        {"MM2?", "0|0|Band config.[16]"},
+        {"MM2?", "0|0|Protection"},
+        {"MM2|0?", "8|4|Max. PA voltage"},
+        {"MM2|0", "11.5"},
+        {"MM2|1?", "9|0|Something new"},
+        {"MM2|2?", "5|6|SWR protection"},
+        {"MM2|2", "ENABLED"},
+        {"MM3?", "0|0|Band config.[16]"},
+        {"MM4?", "2|10|Callsign"},
+        {"MM4", "N0CALL"},
         {"ML3", "Straight|IAMBIC A|IAMBIC B|Ultimatic"},
         {"ML6", "DISABLED|ENABLED"},
     };
@@ -93,7 +102,11 @@ int main()
     check("menu item parsed", it && it->type == MenuItem::LIST && it->param == 3 && it->name == "Keyer mode");
     const std::optional<MenuItem> grid = parse_menu_item("0|0|Band config.[16]");
     check("grid page", grid && grid->columns == 16 && grid->name == "Band config.");
-    check("menu item garbage refused", !parse_menu_item("IAMBIC A") && !parse_menu_item("9|0|X"));
+    check("menu item garbage refused", !parse_menu_item("IAMBIC A") && !parse_menu_item("X|0|X"));
+    const std::optional<MenuItem> dec = parse_menu_item("8|4|Max. PA voltage");
+    check("decimal item (type 8, firmware 1_04_009)", dec && dec->type == MenuItem::DECIMAL && dec->has_value());
+    const std::optional<MenuItem> odd = parse_menu_item("9|0|X");
+    check("unknown type kept, without a value", odd && odd->type == 9 && !odd->has_value());
     check("split bar", split_bar("A|B C|") == std::vector<std::string>({"A", "B C", ""}));
 
     FakeMenu menu;
@@ -108,7 +121,9 @@ int main()
     const std::vector<std::string> want = {
         "0=Audio:", "0|0=AGC settings:", "0|0|0=Attack:12", "0|0|1=Threshold S:4",
         "1=CW:", "1|0=CW Keyer:", "1|0|0=Keyer mode:IAMBIC A", "1|1=Choose filters:",
-        "1|1|0=50:ENABLED", "1|1|1=100:DISABLED", "1|2=Reset:", "2=Band config.:",
+        "1|1|0=50:ENABLED", "1|1|1=100:DISABLED", "1|2=Reset:", "2=Protection:",
+        "2|0=Max. PA voltage:11.5", "2|1=Something new:", "2|2=SWR protection:ENABLED",
+        "3=Band config.:", "4=Callsign:N0CALL",
     };
     check("menu read in order with values", names == want);
     if (names != want)
@@ -121,7 +136,7 @@ int main()
     int ml6 = 0, grid_asked = 0;
     for (const std::string &c : menu.asked) {
         ml6 += c == "ML6";
-        grid_asked += c.rfind("MM2|", 0) == 0;
+        grid_asked += c.rfind("MM3|", 0) == 0;
     }
     check("each list read once", ml6 == 1);
     check("grid page not walked", grid_asked == 0);
@@ -130,6 +145,14 @@ int main()
     check("list set: text, then index",
           set == std::vector<std::string>({"MM1|0|0=IAMBIC B", "MM1|0|0=2"}));
     check("number set", menu_set_commands(items[3], "5") == std::vector<std::string>({"MM0|0|1=5"}));
+    check("empty text set as one space",
+          menu_set_commands(items.back(), "") == std::vector<std::string>({"MM4= "}));
+    check("empty number left alone", menu_set_commands(items[3], "") == std::vector<std::string>({"MM0|0|1="}));
+
+    // ---- CW timing: PARIS is 50 units (a word gap included); 20 WPM is 60 ms a unit
+    check("PARIS at 20 WPM", std::abs(cw_seconds("PARIS ", 20) - 3.0) < 1e-9);
+    check("E at 12 WPM", std::abs(cw_seconds("E", 12) - 0.4) < 1e-9);
+    check("slower is longer", cw_seconds("CQ DE K1ABC", 15) > cw_seconds("CQ DE K1ABC", 25));
 
     std::printf(failures ? "FAILED: %d check(s)\n" : "qmx cat test passed\n", failures);
     return failures ? 1 : 0;

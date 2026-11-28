@@ -12,7 +12,8 @@
 // itself. Voice is microphone audio played into its sound card with `TX;`
 // asserted; a carrier is a CW key-down (`KD1;`). DIGI is the radio's own data
 // mode (`MD6;`), fed the same way. Split puts the transmit frequency in VFO B
-// (`FB`) and transmits on it (`FT1;`); a radio that refuses FT has VFO A moved
+// (`FB`) and transmits on it (`FT2;`: VFO mode split; `FT1;` would also
+// receive on B); a radio that refuses FT has VFO A moved
 // to the transmit frequency for each over instead. Transmit keyed at the radio
 // itself (its PTT, key or paddle) is noticed by polling `IF;` (`TQ;` on
 // firmware without it) and shown as `hw_tx`; IF also carries the radio's RIT,
@@ -169,7 +170,7 @@ private:
     bool has_pl_ = true;
     int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
     bool split_ = false;                   // transmitting on VFO B
-    bool has_ft_ = true;                   // the radio takes FT1; false: move VFO A per over
+    bool has_ft_ = true;                   // the radio takes FT2; false: move VFO A per over
     bool check_ft_ = false;                // read FT back once to find out
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
     double t_hw_ = 0.0;                    // last time IF / TQ said keyed at the radio
@@ -185,6 +186,7 @@ private:
     bool cw_in_radio_ = false;             // handed over, and the radio not yet idle
     std::atomic<bool> cw_stop_{false};
     double t_ky_ = 0.0;
+    double ky_done_ = 0.0;                 // when the radio should have sent what it was given
     double t_cw_active_ = 0.0;             // last chunk handed over, or transmitting
 
     std::mutex job_lock_;
