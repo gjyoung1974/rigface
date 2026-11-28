@@ -73,7 +73,17 @@ private:
     void draw(cairo_t *cr, int w, int h);
 };
 
+/// One stretch of the band plan drawn under the scope. BAND is a whole band
+/// (its edges); the others are sub-bands within it.
+struct PlanSegment {
+    enum Kind { BAND, CW, DIGI, PHONE };
+    double lo, hi;                         // Hz
+    Kind kind;
+};
+
 /// Spectrum scope with waterfall. Click to tune, drag to pan, scroll to step.
+/// Drag a passband edge to set the filter width, or the strip along the top of
+/// the passband to shift it; double-click that strip to restore the preset.
 class Scope {
 public:
     using OnTune = std::function<void(double frequency_hz, bool snap)>;
@@ -94,9 +104,17 @@ public:
     bool split = false;
     /// Right click: put the other VFO (the transmit frequency in split) there.
     std::function<void(double frequency_hz)> on_tune_other;
+    /// Dragging the passband: its new edges, Hz from the carrier; `shift` when
+    /// both edges move together (the width should be kept).
+    std::function<void(double lo, double hi, bool shift)> on_passband;
+    std::function<void()> on_passband_reset;
+    std::vector<PlanSegment> band_plan;    // edges and sub-bands, any order
+    bool peak_hold = true;                 // the slowly decaying peak trace
+    double avg = 0.45;                     // trace smoothing: weight of each new frame
     bool live = false;
     std::string message = "NOT CONNECTED";
     std::optional<std::vector<double>> db; // the trace, BINS values in dBFS
+    std::optional<std::vector<double>> peak;   // the peak-hold trace, likewise
     double floor = -110.0;
     void queue_draw() { gtk_widget_queue_draw(widget); }
 
@@ -106,8 +124,13 @@ public:
     /// Slide the history sideways so signals stay put when the VFO moves.
     void retune(int64_t new_center);
 
+    static constexpr double PEAK_DECAY = 10.0;     // dB per second
+    static constexpr int HANDLE_H = 14;            // the passband's shift strip, px
+
 private:
+    enum class Grab { PAN, LO, HI, SHIFT };
     double hz_per_px() const;
+    Grab grab_at(double x, double y) const;
     void draw(cairo_t *cr, int w, int h);
 
     OnTune on_tune_;
@@ -115,12 +138,17 @@ private:
     std::optional<std::vector<double>> avg_;
     double frac_ = 0.0;
     long tick_ = 0;
+    int64_t peak_t_ = 0;                   // when the peak trace last decayed, µs
+    int spec_h_ = 0;                       // height of the spectrum at the last draw
+    int64_t handle_click_t_ = 0;           // last click on the shift strip, µs
     std::vector<uint32_t> lut_;
     std::vector<uint32_t> wf_;             // WF_ROWS x BINS, newest row first
     struct Drag {
         double x;
         int64_t center;
         bool moved;
+        Grab grab;
+        double lo, hi;                     // the passband when the drag began
     };
     std::optional<Drag> drag_;
 };

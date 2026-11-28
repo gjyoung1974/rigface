@@ -46,6 +46,38 @@ const Band BANDS[] = {
     {"6", 50.0e6, 54.0e6, 50'150'000, Mode::USB},
 };
 
+/// Sub-bands drawn under the scope: a simplified ARRL / IARU Region 2 plan to
+/// match the band edges above. A guide only: check your own licence.
+struct SubBand {
+    double lo, hi;                         // kHz
+    PlanSegment::Kind kind;
+};
+const SubBand SUB_BANDS[] = {
+    {1800, 1840, PlanSegment::CW},     {1840, 1843, PlanSegment::DIGI},   {1843, 2000, PlanSegment::PHONE},
+    {3500, 3570, PlanSegment::CW},     {3570, 3600, PlanSegment::DIGI},   {3600, 4000, PlanSegment::PHONE},
+    {7000, 7040, PlanSegment::CW},     {7040, 7125, PlanSegment::DIGI},   {7125, 7300, PlanSegment::PHONE},
+    {10100, 10130, PlanSegment::CW},   {10130, 10150, PlanSegment::DIGI},
+    {14000, 14070, PlanSegment::CW},   {14070, 14150, PlanSegment::DIGI}, {14150, 14350, PlanSegment::PHONE},
+    {18068, 18100, PlanSegment::CW},   {18100, 18110, PlanSegment::DIGI}, {18110, 18168, PlanSegment::PHONE},
+    {21000, 21070, PlanSegment::CW},   {21070, 21150, PlanSegment::DIGI}, {21150, 21200, PlanSegment::CW},
+    {21200, 21450, PlanSegment::PHONE},
+    {24890, 24915, PlanSegment::CW},   {24915, 24930, PlanSegment::DIGI}, {24930, 24990, PlanSegment::PHONE},
+    {28000, 28070, PlanSegment::CW},   {28070, 28300, PlanSegment::DIGI}, {28300, 29700, PlanSegment::PHONE},
+    {50000, 50100, PlanSegment::CW},   {50100, 50300, PlanSegment::PHONE}, {50300, 50350, PlanSegment::DIGI},
+    {50350, 54000, PlanSegment::PHONE},
+};
+
+/// The scope's band plan: every band's edges and its sub-bands.
+std::vector<PlanSegment> band_plan()
+{
+    std::vector<PlanSegment> plan;
+    for (const Band &b : BANDS)
+        plan.push_back({b.lo, b.hi, PlanSegment::BAND});
+    for (const SubBand &sb : SUB_BANDS)
+        plan.push_back({sb.lo * 1e3, sb.hi * 1e3, sb.kind});
+    return plan;
+}
+
 struct Passband {
     double lo, hi;
 };
@@ -68,6 +100,25 @@ const Passband *filters(Mode m)
     return usb;
 }
 
+/// How far a dragged passband may reach from the carrier, Hz.
+Passband passband_limits(Mode m)
+{
+    switch (m) {
+    case Mode::USB:
+    case Mode::DIGI: return {0, 5000};
+    case Mode::LSB: return {-5000, 0};
+    case Mode::CW: return {-2000, 2000};
+    case Mode::AM: return {-8000, 8000};
+    case Mode::FM: return {-12000, 12000};
+    }
+    return {-5000, 5000};
+}
+constexpr double MIN_WIDTH = 50;           // Hz, the narrowest dragged filter
+
+/// Scope trace smoothing: each new frame's weight, for AVG LOW, MID and HIGH.
+const char *const AVG_NAMES[] = {"LOW", "MID", "HIGH"};
+const double AVG_WEIGHTS[] = {0.75, 0.45, 0.2};
+
 /// The filter a mode starts on: the widest for AM, FM and data, else the middle one.
 int default_filter(Mode m)
 {
@@ -83,7 +134,7 @@ const char *const DEFAULTS = R"({
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
- "split": false, "nb": 0, "nr": 0
+ "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1
 })";
 
 std::string fmt(const char *format, ...) G_GNUC_PRINTF(1, 2);
@@ -331,7 +382,7 @@ Json load_config()
     if (!ok)
         cfg["vfo"] = defaults.get("vfo");
     cfg["cur"] = int(cfg["cur"].integer() == 1);
-    for (const char *key : {"fil", "bands"})
+    for (const char *key : {"fil", "bands", "pb"})
         if (!cfg[key].is_object())
             cfg[key] = Json(Json::Object());
     if (cfg["step"].integer() < 1)
@@ -377,10 +428,13 @@ struct PanelRig : rigctl::Rig {
         if (!p.caps().has_mode(m))
             return false;
         if (width > 0) {                   // the filter nearest that width
-            const Passband *f = filters(m);
+            auto off = [&](int i) {
+                const auto [lo, hi] = p.filter_passband(m, i);
+                return std::abs(hi - lo - width);
+            };
             int best = 0;
             for (int i = 1; i < 3; ++i)
-                if (std::abs(f[i].hi - f[i].lo - width) < std::abs(f[best].hi - f[best].lo - width))
+                if (off(i) < off(best))
                     best = i;
             p.cfg["fil"][mode_name(m)] = best;
         } else if (width == 0) {
@@ -595,6 +649,9 @@ void Panel::build()
     scope->on_tune_other = [this](double f) {
         set_other_freq(std::round(f / std::max(step(), 100)) * std::max(step(), 100));
     };
+    scope->on_passband = [this](double lo, double hi, bool shift) { set_passband(lo, hi, shift); };
+    scope->on_passband_reset = [this] { reset_passband(); };
+    scope->band_plan = band_plan();
     gtk_box_append(GTK_BOX(screen), scope->widget);
 
     // --- keys and knobs ---
@@ -632,7 +689,9 @@ void Panel::build()
     k_nr = key("", [this] { cycle_nr(); }, "NR");
     k_step = key("", [this] { cycle_step(); }, "STEP");
     k_span = key("", [this] { cycle_span(); }, "SPAN");
-    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_step, &k_span})
+    k_peak = key("", [this] { toggle_peak(); }, "PEAK");
+    k_avg = key("", [this] { cycle_avg(); }, "AVG");
+    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_step, &k_span, &k_peak, &k_avg})
         gtk_box_append(GTK_BOX(r), k->button);
 
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -779,11 +838,28 @@ int Panel::filter_index(Mode mode)
     return int(((saved.integer(default_filter(mode)) % 3) + 3) % 3);
 }
 
+std::pair<double, double> Panel::filter_passband(Mode mode, int index)
+{
+    const Json &saved = cfg["pb"].get(mode_name(mode)).at(size_t(index));
+    if (saved.is_array() && saved.size() == 2 && saved.at(0).is_number() && saved.at(1).is_number()) {
+        const Passband lim = passband_limits(mode);
+        const double lo = std::clamp(saved.at(0).num(), lim.lo, lim.hi - MIN_WIDTH);
+        const double hi = std::clamp(saved.at(1).num(), lo + MIN_WIDTH, lim.hi);
+        return {lo, hi};
+    }
+    const Passband &p = filters(mode)[index];
+    return {p.lo, p.hi};
+}
+
 std::pair<double, double> Panel::passband()
 {
     const Mode mode = vfo_mode();
-    const Passband &p = filters(mode)[filter_index(mode)];
-    return {p.lo, p.hi};
+    return filter_passband(mode, filter_index(mode));
+}
+
+bool Panel::passband_edited(Mode mode, int index)
+{
+    return cfg["pb"].get(mode_name(mode)).at(size_t(index)).is_array();
 }
 
 void Panel::apply_radio()
@@ -836,10 +912,10 @@ void Panel::apply_all()
     Json &other = other_vfo();
     const int64_t of = other["freq"].integer();
     const Mode om = sp ? mode : mode_from(other["mode"].str()).value_or(Mode::USB);
-    const Passband &opb = filters(om)[filter_index(om)];
+    const auto [olo, ohi] = filter_passband(om, filter_index(om));
     scope->other_mark = int(std::clamp<int64_t>(of - f + off, -10'000'000, 10'000'000));
-    scope->other_lo = opb.lo;
-    scope->other_hi = opb.hi;
+    scope->other_lo = olo;
+    scope->other_hi = ohi;
     scope->split = sp;
     scope->other_label = std::string(sp ? "TX " : "") + (cur ? "A" : "B");
     scope->retune(f - off);
@@ -864,10 +940,18 @@ void Panel::apply_all()
     set_class(k_nr.button, "on", nr > 0);
     set_label(b_mode, mode_name(mode));
     const int fi = filter_index(mode);
-    set_label(b_fil, fmt("FIL%d %s", fi + 1, fmt_width(lo, hi).c_str()));
+    const char *edited = passband_edited(mode, fi) ? "*" : "";
+    set_label(b_fil, fmt("FIL%d%s %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
     set_label(b_agc, agc == "OFF" ? "AGC OFF" : "AGC-" + agc.substr(0, 1));
     set_label(b_gain, fmt("RF %+d dB", int(cfg["rf_gain"].integer())));
-    set_label(k_fil.value, fmt("FIL%d  %s", fi + 1, fmt_width(lo, hi).c_str()));
+    set_label(k_fil.value, fmt("FIL%d%s  %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
+    const bool pk = cfg["peak"].boolean(true);
+    const int avg = int(std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2));
+    scope->peak_hold = pk;
+    scope->avg = AVG_WEIGHTS[avg];
+    set_label(k_peak.value, pk ? "ON" : "OFF");
+    set_class(k_peak.button, "on", pk);
+    set_label(k_avg.value, AVG_NAMES[avg]);
     set_label(k_agc.value, agc);
     set_label(k_step.value, fmt_step(step()));
     set_label(k_span.value, fmt("%d kHz", rate() / 1000));
@@ -938,6 +1022,65 @@ void Panel::cycle_filter()
 {
     const Mode mode = vfo_mode();
     cfg["fil"][mode_name(mode)] = (filter_index(mode) + 1) % 3;
+    apply_all();
+}
+
+void Panel::set_passband(double lo, double hi, bool shift)
+{
+    const Mode mode = vfo_mode();
+    const Passband lim = passband_limits(mode);
+    // what moved snaps to 10 Hz; an edge left alone keeps its preset value
+    const auto [cur_lo, cur_hi] = passband();
+    auto snap = [](double v) { return std::round(v / 10) * 10; };
+    if (shift) {
+        const double d = snap(lo - cur_lo);
+        lo = cur_lo + d;
+        hi = cur_hi + d;
+    } else {
+        lo = lo == cur_lo ? lo : snap(lo);
+        hi = hi == cur_hi ? hi : snap(hi);
+    }
+    if (shift) {                           // keep the width, stop at the limits
+        const double w = std::min(hi - lo, lim.hi - lim.lo);
+        const double d = std::max(lim.lo - lo, 0.0) - std::max(hi - lim.hi, 0.0);
+        lo += d;
+        hi = lo + w;
+    } else {
+        // the edge being dragged stops short of the other one and the limits
+        const bool lo_moved = lo != cur_lo;
+        lo = std::clamp(lo, lim.lo, lim.hi - MIN_WIDTH);
+        hi = std::clamp(hi, lim.lo + MIN_WIDTH, lim.hi);
+        if (hi - lo < MIN_WIDTH) {
+            if (lo_moved)
+                lo = hi - MIN_WIDTH;
+            else
+                hi = lo + MIN_WIDTH;
+        }
+    }
+    Json pb(Json::Array{Json(lo), Json(hi)});
+    cfg["pb"][mode_name(mode)][size_t(filter_index(mode))] = pb;
+    apply_all();
+}
+
+void Panel::reset_passband()
+{
+    const Mode mode = vfo_mode();
+    Json &saved = cfg["pb"][mode_name(mode)];
+    const size_t i = size_t(filter_index(mode));
+    if (saved.is_array() && i < saved.size())
+        saved[i] = Json();
+    apply_all();
+}
+
+void Panel::toggle_peak()
+{
+    cfg["peak"] = !cfg["peak"].boolean(true);
+    apply_all();
+}
+
+void Panel::cycle_avg()
+{
+    cfg["avg"] = int((std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2) + 1) % 3);
     apply_all();
 }
 
