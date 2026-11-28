@@ -6,6 +6,9 @@
 #   macos      arm64 and x86_64: build, unit tests, and a self-contained
 #              Rigface.app in a .dmg, started with Homebrew out of reach
 #              (no GUI smoke test: untried on a hosted runner)
+#   ipad       the iPad app (ios/): built for the simulator, and compiled for
+#              a real iPad together with its USB driver; unsigned, so nothing
+#              is published and it is not run
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
@@ -143,6 +146,41 @@ jobs:
           name: rigface-macos-${{ matrix.arch }}
           path: build/rigface-*.dmg
           if-no-files-found: error
+
+  ipad:
+    name: iPad app
+    # Shares src/ with the desktop, so a change there can break it. There is
+    # no signing team here: the simulator build is unsigned, and the device
+    # build (the only one that includes the DriverKit driver) is compiled and
+    # linked but could not be installed.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: xcodebuild -version && xcodebuild -showsdks
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/Rigface.xcodeproj -scheme Rigface -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO build | tee build-sim.log | grep -E "error|warning: |BUILD " || true
+          grep -q "BUILD SUCCEEDED" build-sim.log
+      - name: Build for an iPad, with the USB driver
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/Rigface.xcodeproj -scheme Rigface -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO build | tee build-ipad.log | grep -E "error|warning: |BUILD " || true
+          grep -q "BUILD SUCCEEDED" build-ipad.log
+          app=build/ios/Build/Products/Release-iphoneos/Rigface.app
+          plutil -lint "$app/Info.plist" "$app/SystemExtensions/RigfaceSerial.dext/Info.plist"
+          file "$app/SystemExtensions/RigfaceSerial.dext/RigfaceSerial"
+      - name: Build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-build-logs
+          path: build-*.log
 
   riscv64:
     name: debian13 riscv64 (emulated)
@@ -289,7 +327,8 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, macos, riscv64, appimage, appimage-test]
+    # ipad publishes nothing, but a release must not go out with it broken
+    needs: [build, macos, ipad, riscv64, appimage, appimage-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

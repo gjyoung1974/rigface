@@ -370,6 +370,38 @@ With a QMX on a **dummy load** (these transmit), `gmake hwtest` builds
 `python3 tests/hw_gui.py` drives the real front panel through its rigctld
 port; the stages are listed at the top of `tests/hw_qmx.cpp`.
 
+## iPad
+
+An iPadOS version of the front panel is in `ios/`: the same operating logic
+(`src/core.cpp`, shared with the desktop) under a touch panel written in
+SwiftUI. It is built from source with Xcode; there is no download yet.
+
+- **HPSDR radios** work over the network as on the desktop: **RADIO**, then an
+  address or **Search the network**. iPadOS asks once for the local network.
+- **Demo** runs the simulated band inside the app.
+- **A QMX on USB** needs a driver, because iPadOS has no serial ports: the app
+  carries one (`ios/Driver`, DriverKit) for the QMX's CAT port, which is
+  switched on once under Settings → Apps → Rigface → Drivers. This needs an
+  iPad with an M-series chip. The radio's sound card needs no driver. The
+  receiver plays through the speaker or headphones. **The QMX path has been
+  compiled but not yet tried on a radio.**
+- Not on the iPad yet: rig control for other programs (rigctld), the QMX's
+  configuration menu, editing CW memories and transverters, a CW key adapter.
+
+To build: open `ios/Rigface.xcodeproj`, set your development team on both
+targets (Rigface and RigfaceSerial) under Signing & Capabilities, and run it
+on an iPad or a simulator. The driver's entitlements (DriverKit, USB
+transport for vendor 0x0483, and "communicates with drivers" for the app) are
+available to any paid developer account for development; distributing the
+app needs Apple's approval of them. From a terminal, without a team, for the
+simulator:
+
+    xcodebuild -project ios/Rigface.xcodeproj -scheme Rigface \
+        -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' \
+        CODE_SIGNING_ALLOWED=NO build
+
+Starting the app with `--demo` goes straight to the simulated band.
+
 ## Downloads
 
 Every push and pull request is built and tested by GitHub Actions (on Linux
