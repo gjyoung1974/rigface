@@ -443,7 +443,11 @@ void Scope::push(const std::vector<float> &power)
     std::vector<double> level(BINS);
     for (int i = 0; i < BINS; ++i)
         level[i] = 10 * std::log10((*avg_)[i] + 1e-20);
-    floor += (db ? 0.05 : 0.3) * (percentile(level, 30) - floor);
+    if (auto_floor || !db) {
+        const double noise = percentile(level, 50);
+        floor += (db && !snap_floor_ ? 0.05 : 1.0) * (noise - floor);
+        snap_floor_ = false;
+    }
     // peak hold: each bin keeps its highest level, falling back at PEAK_DECAY
     const int64_t now = g_get_monotonic_time();
     if (!peak) {
@@ -458,7 +462,7 @@ void Scope::push(const std::vector<float> &power)
     if (++tick_ % 2 == 0) {
         std::memmove(wf_.data() + BINS, wf_.data(), size_t(WF_ROWS - 1) * BINS * sizeof(uint32_t));
         for (int i = 0; i < BINS; ++i) {
-            const double v = ((*db)[i] - (floor - 3)) * (255 / 60.0);
+            const double v = ((*db)[i] - (floor - WF_BELOW)) * (255 / 60.0);
             wf_[i] = lut_[size_t(std::max(0.0, std::min(255.0, v)))];
         }
         queue_draw();
@@ -751,6 +755,30 @@ void Scope::draw(cairo_t *cr, int w, int h)
     cairo_move_to(cr, cx, wf_y);
     cairo_line_to(cr, cx, h);
     cairo_stroke(cr);
+
+    // CW: the zero-beat marker, dashed, with the pitch a signal there makes
+    if (cw_pitch) {
+        const double dash[] = {3.0, 3.0};
+        cairo_save(cr);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_source_rgba(cr, 1.0, 0.82, 0.35, 0.9);
+        cairo_move_to(cr, cx, HANDLE_H);
+        cairo_line_to(cr, cx, spec_h);
+        cairo_move_to(cr, cx, wf_y);
+        cairo_line_to(cr, cx, h);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        font(cr, 10);
+        const std::string pitch = fmt("%d Hz", *cw_pitch);
+        const double right = std::max(x1, cx) + 4;     // beside the passband, else its left
+        const double pw = advance(cr, pitch);
+        const double px = right + pw < w - 2 ? right : std::min(x0, cx) - 4 - pw;
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+        cairo_rectangle(cr, px - 2, HANDLE_H + 2, pw + 4, 14);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1.0, 0.82, 0.35, 0.95);
+        text(cr, pitch, px, HANDLE_H + 13);
+    }
 
     // cursor frequency readout
     if (pointer_.px && live) {

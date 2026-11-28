@@ -14,7 +14,8 @@ namespace rigface::dsp {
 
 constexpr int FS = 48000;
 constexpr int NFFT = 4096;
-constexpr double CW_PITCH = 600.0;
+constexpr double CW_PITCH = 600.0;          // default; Receiver::cw_pitch sets it
+constexpr int CW_PITCH_MIN = 300, CW_PITCH_MAX = 1000;
 
 enum class Agc { FAST, MID, SLOW, OFF };
 inline constexpr Agc AGCS[] = {Agc::FAST, Agc::MID, Agc::SLOW, Agc::OFF};
@@ -106,6 +107,62 @@ private:
     bool primed_ = false;
 };
 
+/// Automatic notch on demodulated audio at 48 kHz: a 32-tap normalised LMS
+/// predictor (an adaptive line enhancer) fed the audio from 1 ms earlier.
+/// A steady tone is still the same tone 1 ms later, so the predictor learns
+/// it and subtracting the prediction removes it; speech and noise have
+/// changed by then and pass. The taps are 3 samples apart, so the 32 of them
+/// span 2 ms at an effective 16 kHz (the audio is well under 8 kHz wide).
+/// A carrier is gone within about 50 ms of appearing.
+class AutoNotch {
+public:
+    static constexpr int TAPS = 32;
+    static constexpr int SPACING = 3;
+    static constexpr int DELAY = 48;        // samples: 1 ms
+    static constexpr double MU = 0.005;     // normalised step size
+    static constexpr double LEAK = 1e-5;    // pulls unused taps back to zero
+
+    AutoNotch();
+    void process(std::vector<float> &a);
+    void reset();
+
+private:
+    static constexpr size_t RING = 256;     // > DELAY + SPACING * (TAPS - 1)
+    std::vector<float> ring_;
+    size_t pos_ = 0;
+    std::vector<double> w_;
+};
+
+/// Audio peak filter for CW: a peaking biquad (RBJ cookbook) that lifts a
+/// narrow band at the CW pitch by GAIN_DB and leaves the rest of the passband
+/// as it was. A weak signal on the pitch stands out of the noise without the
+/// long ringing of a brick-wall filter that narrow.
+class PeakFilter {
+public:
+    static constexpr double GAIN_DB = 12.0;
+    void set(double hz, double q, double gain_db = GAIN_DB);
+    void process(std::vector<float> &a);
+    void reset();
+    /// Gain at `hz`, linear (for the tests).
+    double response(double hz) const;
+
+private:
+    double b0_ = 1, b1_ = 0, b2_ = 0, a1_ = 0, a2_ = 0;
+    double z1_ = 0, z2_ = 0;
+};
+
+/// APF level 1..3 -> its Q: wide, medium, narrow.
+double apf_q(int level);
+
+/// The strongest signal in [lo, hi] Hz from the centre of a DC-centred power
+/// spectrum spanning `rate` Hz (as Receiver::spectrum() lays it out), refined
+/// to a fraction of a bin by fitting a parabola to the log power around it.
+/// Only local maxima count, so the skirt of a stronger signal outside the
+/// window is not taken for one inside it. Empty if nothing stands `min_snr_db`
+/// above the median of the bins around it.
+std::optional<double> find_peak(const std::vector<float> &power, int rate, double lo, double hi,
+                                double min_snr_db = 10.0);
+
 class Receiver {
 public:
     Receiver();
@@ -117,6 +174,9 @@ public:
     std::atomic<double> offset{0.0};        // Hz from the centre of the I/Q to the tuned frequency
     std::atomic<int> nb{0};                 // noise blanker level, 0 = off, 1..3
     std::atomic<int> nr{0};                 // noise reduction level, 0 = off, 1..3
+    std::atomic<bool> anf{false};           // automatic notch (not in CW or FM)
+    std::atomic<int> apf{0};                // audio peak filter level, 0 = off, 1..3 (CW only)
+    std::atomic<int> cw_pitch{int(CW_PITCH)};   // Hz: the tone a signal on the dial makes in CW
     void set_mode(Mode mode, double lo, double hi);
     Mode mode() const;
 
@@ -157,7 +217,11 @@ private:
     std::optional<std::vector<float>> prev_;
     NoiseBlanker nb_;
     NoiseReduction nr_;
+    AutoNotch anf_;
+    PeakFilter apf_;
     int nb_on_ = 0, nr_on_ = 0;              // the levels the last block ran with
+    bool anf_on_ = false;
+    int apf_on_ = 0, apf_pitch_ = 0;
 };
 
 /// Microphone audio (48 kHz float) -> packed Protocol-1 TX samples.

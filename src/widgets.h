@@ -109,6 +109,14 @@ public:
     std::function<void(double lo, double hi, bool shift)> on_passband;
     std::function<void()> on_passband_reset;
     std::vector<PlanSegment> band_plan;    // edges and sub-bands, any order
+    /// CW: the pitch in Hz, and a dashed zero-beat marker where a signal
+    /// makes that tone (the dial: it reads the carrier). Empty: not CW.
+    std::optional<int> cw_pitch;
+    /// The noise floor follows the median of the trace, and the waterfall's
+    /// darkest colour sits 3 dB under it; off, it stays where it was.
+    bool auto_floor = true;
+    /// Put the floor straight onto the current noise, rather than easing there.
+    void snap_floor() { snap_floor_ = true; }
     bool peak_hold = true;                 // the slowly decaying peak trace
     double avg = 0.45;                     // trace smoothing: weight of each new frame
     bool live = false;
@@ -126,10 +134,12 @@ public:
 
     static constexpr double PEAK_DECAY = 10.0;     // dB per second
     static constexpr int HANDLE_H = 14;            // the passband's shift strip, px
+    static constexpr double WF_BELOW = 3.0;        // waterfall black, dB under the floor
+
+    double hz_per_px() const;
 
 private:
     enum class Grab { PAN, LO, HI, SHIFT };
-    double hz_per_px() const;
     Grab grab_at(double x, double y) const;
     void draw(cairo_t *cr, int w, int h);
 
@@ -141,6 +151,7 @@ private:
     int64_t peak_t_ = 0;                   // when the peak trace last decayed, µs
     int spec_h_ = 0;                       // height of the spectrum at the last draw
     int64_t handle_click_t_ = 0;           // last click on the shift strip, µs
+    bool snap_floor_ = false;
     std::vector<uint32_t> lut_;
     std::vector<uint32_t> wf_;             // WF_ROWS x BINS, newest row first
     struct Drag {

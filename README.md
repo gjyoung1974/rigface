@@ -27,10 +27,12 @@ Thus far two radios are supported:
 | Set the other VFO / split TX frequency | right-click on the scope or waterfall |
 | Enter a frequency | type it and press Enter (`7.1` or `14074` = MHz / kHz) |
 | Band | band keys; each band remembers its last frequency and mode |
-| Filter / AGC / NB / NR / step / span | FUNC keys cycle through the choices |
+| Filter / AGC / NB / NR / ANF / APF / step / span | FUNC keys cycle through the choices |
 | Filter width | drag an edge of the shaded passband on the scope |
 | IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
-| Peak hold / trace averaging | PEAK and AVG keys |
+| Peak hold / trace averaging / noise floor | PEAK, AVG and FLOOR keys |
+| Zero-beat a CW signal | SPOT, or click the signal on the scope or waterfall (CW mode) |
+| CW pitch | PITCH: 400–900 Hz in 50 Hz steps; scroll over it for 10 Hz |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
 | Transmit | TRANSMIT toggles; Esc always returns to receive |
 | Carrier | TUNE, or TRANSMIT in CW mode |
@@ -43,12 +45,30 @@ Each of a mode's three filters (FIL1–3) keeps its own dragged width and
 shift, marked `*` on the FILTER key. **PEAK** draws a thin amber trace that
 holds each signal's peak and falls back at 10 dB/s, so a signal fading with
 QSB stays visible; **AVG** sets how much the live trace is smoothed.
+**FLOOR** AUTO keeps the scale on the band's noise: the floor follows the
+median of the trace and the waterfall's darkest colour sits 3 dB under it,
+so it looks the same on a noisy 80 m night as on a quiet 10 m afternoon.
+HOLD freezes it where it is; going back to AUTO snaps it onto the noise at
+once.
 
 Under the scope's frequency scale, coloured bars mark the band plan: amber
 CW, green digital, violet phone (a simplified ARRL / IARU Region 2 plan, so
 check your own licence). Band edges are red lines, outside the bands the
 scope is tinted red, and the cursor readout names the segment or says
 OUT OF BAND.
+
+**CW:** the dial reads the carrier, and a signal on it is heard at the
+**PITCH** (600 Hz by default; set it to your radio's sidetone so matching
+the tones by ear lands on the same frequency). The dashed amber line on the
+scope is that zero-beat point, labelled with the pitch. **SPOT** looks in and
+around the passband for the strongest signal and moves the dial onto it,
+to a few Hz (the spectrum's bins are interpolated, and held for a moment so
+a keyed signal is still found between its elements); the key shows how far
+it moved. Clicking a signal on the scope or waterfall in CW does the same
+for whatever is within a few pixels of the click. **APF** is an audio peak
+filter on the pitch: a +12 dB peak 40, 30 or 24 Hz wide (Q 15, 20, 25) that
+lifts a weak signal out of the noise without the ringing of a brick-wall
+filter that narrow.
 
 **DIGI** is upper sideband for FT8, JS8Call and the like: the widest data
 filter (50–3000 Hz) and the transmit audio sent at the level the program
@@ -60,6 +80,11 @@ filter (ignition, electric fences, lightning crashes): levels 1–3 blank more
 and more readily. **NR** is spectral-subtraction noise reduction on the
 receive audio (not FM), levels 1–3 stronger; it adds about 10 ms of delay,
 and a carrier held for more than a second or so fades into the noise floor.
+**ANF** is an automatic notch (a 32-tap adaptive LMS predictor on the audio)
+that takes heterodynes and tune-up whistles out within about 50 ms, several
+at once; it is for SSB, AM and DIGI (not CW, where the wanted signal is
+itself a steady tone, nor FM). Config keys: `anf`, `apf` (0–3), `cw_pitch`,
+`floor_auto`.
 
 Transmit drops automatically after three minutes or if the radio stops
 responding. Settings are saved to `~/.config/rigface/config.json` on
