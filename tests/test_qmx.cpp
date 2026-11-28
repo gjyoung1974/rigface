@@ -1,0 +1,136 @@
+// QMX CAT parsing: the IF; status, CW text for KY and menu discovery against
+// a pretend menu (replies as in the CAT manual's examples); no radio needed.
+//
+//   make test
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "qmx_cat.h"
+
+using namespace rigface::qmx;
+
+namespace {
+
+int failures = 0;
+
+void check(const std::string &name, bool ok)
+{
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", name.c_str());
+    failures += !ok;
+}
+
+/// A small menu tree answering MM discovery, Get and ML like the radio.
+struct FakeMenu {
+    std::map<std::string, std::string> replies = {
+        {"MM0?", "0|0|Audio"},
+        {"MM0|0?", "0|0|AGC settings"},
+        {"MM0|0|0?", "4|0|Attack"},
+        {"MM0|0|0", "12"},
+        {"MM0|0|1?", "3|1|Threshold S"},
+        {"MM0|0|1", "4"},
+        {"MM1?", "0|0|CW"},
+        {"MM1|0?", "0|0|CW Keyer"},
+        {"MM1|0|0?", "5|3|Keyer mode"},
+        {"MM1|0|0", "IAMBIC A"},
+        {"MM1|1?", "0|0|Choose filters"},
+        {"MM1|1|0?", "7|6|50"},
+        {"MM1|1|0", "ENABLED"},
+        {"MM1|1|1?", "7|6|100"},
+        {"MM1|1|1", "DISABLED"},
+        {"MM1|2?", "1|0|Reset"},
+        {"MM2?", "0|0|Band config.[16]"},
+        {"ML3", "Straight|IAMBIC A|IAMBIC B|Ultimatic"},
+        {"ML6", "DISABLED|ENABLED"},
+    };
+    std::vector<std::string> asked;
+
+    std::optional<std::string> operator()(const std::string &cmd)
+    {
+        asked.push_back(cmd);
+        auto it = replies.find(cmd);
+        if (it == replies.end())
+            return std::nullopt;
+        return it->second;
+    }
+};
+
+}  // namespace
+
+int main()
+{
+    // ---- IF;
+    // 7.074 MHz, RIT +200 on, transmitting, USB, split
+    const std::string body = "00007074000     +02001000012001000 ";
+    const std::optional<Status> s = parse_if(body);
+    check("IF parsed", s.has_value());
+    check("IF fields", s && s->freq == 7'074'000 && s->rit == 200 && s->rit_on && s->tx
+                           && s->mode == 2 && s->split);
+    const std::optional<Status> rx = parse_if("00014060000     -00500000003000000 ");
+    check("IF receive, RIT -50 off, CW", rx && !rx->tx && rx->rit == -50 && !rx->rit_on
+                                             && rx->mode == 3 && !rx->split);
+    check("IF too short refused", !parse_if("00007074000     +0200"));
+    check("IF garbage refused", !parse_if("0000707400x     +02001000012001000 "));
+
+    // ---- CW text
+    check("cw text upper case, spaces folded", cw_text("  cq  pota de\tk1abc  ") == "CQ POTA DE K1ABC");
+    check("cw text drops ; and CR", cw_text("5nn;tu\r") == "5NNTU");
+    check("cw text keeps prosigns and ?", cw_text("agn? <ar> = sk>") == "AGN? <AR> = SK>");
+
+    std::string q = "CQ POTA DE K1ABC K1ABC K";
+    const std::string a = cw_chunk(q, 12);
+    check("chunk cut between words", a == "CQ POTA DE" && q == " K1ABC K1ABC K");
+    const std::string b = cw_chunk(q, 80);
+    check("rest in one chunk, space leading", b == " K1ABC K1ABC K" && q.empty());
+    std::string word = "ABCDEFGHIJ";
+    check("one long word cut where it must be", cw_chunk(word, 4) == "ABCD" && word == "EFGHIJ");
+    std::string none = "X";
+    check("no room, nothing taken", cw_chunk(none, 0).empty() && none == "X");
+
+    // ---- menu
+    const std::optional<MenuItem> it = parse_menu_item("5|3|Keyer mode");
+    check("menu item parsed", it && it->type == MenuItem::LIST && it->param == 3 && it->name == "Keyer mode");
+    const std::optional<MenuItem> grid = parse_menu_item("0|0|Band config.[16]");
+    check("grid page", grid && grid->columns == 16 && grid->name == "Band config.");
+    check("menu item garbage refused", !parse_menu_item("IAMBIC A") && !parse_menu_item("9|0|X"));
+    check("split bar", split_bar("A|B C|") == std::vector<std::string>({"A", "B C", ""}));
+
+    FakeMenu menu;
+    MenuReader reader;
+    int steps = 0;
+    while (reader.step(std::ref(menu)) && steps < 100)
+        ++steps;
+    const std::vector<MenuItem> &items = reader.items;
+    std::vector<std::string> names;
+    for (const MenuItem &m : items)
+        names.push_back(m.path + "=" + m.name + ":" + m.value);
+    const std::vector<std::string> want = {
+        "0=Audio:", "0|0=AGC settings:", "0|0|0=Attack:12", "0|0|1=Threshold S:4",
+        "1=CW:", "1|0=CW Keyer:", "1|0|0=Keyer mode:IAMBIC A", "1|1=Choose filters:",
+        "1|1|0=50:ENABLED", "1|1|1=100:DISABLED", "1|2=Reset:", "2=Band config.:",
+    };
+    check("menu read in order with values", names == want);
+    if (names != want)
+        for (const std::string &n : names)
+            std::printf("     %s\n", n.c_str());
+    check("menu depths", items.size() == want.size() && items[0].depth == 0 && items[2].depth == 2);
+    check("list choices from ML", items.size() > 6
+                                      && items[6].choices == std::vector<std::string>(
+                                             {"Straight", "IAMBIC A", "IAMBIC B", "Ultimatic"}));
+    int ml6 = 0, grid_asked = 0;
+    for (const std::string &c : menu.asked) {
+        ml6 += c == "ML6";
+        grid_asked += c.rfind("MM2|", 0) == 0;
+    }
+    check("each list read once", ml6 == 1);
+    check("grid page not walked", grid_asked == 0);
+
+    const std::vector<std::string> set = menu_set_commands(items[6], "IAMBIC B");
+    check("list set: text, then index",
+          set == std::vector<std::string>({"MM1|0|0=IAMBIC B", "MM1|0|0=2"}));
+    check("number set", menu_set_commands(items[3], "5") == std::vector<std::string>({"MM0|0|1=5"}));
+
+    std::printf(failures ? "FAILED: %d check(s)\n" : "qmx cat test passed\n", failures);
+    return failures ? 1 : 0;
+}

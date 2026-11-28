@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -211,12 +212,16 @@ void QmxRadio::open(const std::string &tty_arg, const std::string &audio_in,
 
 void QmxRadio::close()
 {
-    if (!alive_.exchange(false))
-        return;
+    {
+        std::lock_guard<std::mutex> g(job_lock_);   // post() sees alive_ under this
+        if (!alive_.exchange(false))
+            return;
+    }
     mox = false;
     if (thread_.joinable())
         thread_.join();
     streaming = false;
+    drop_jobs();
 }
 
 void QmxRadio::send_mic(const float *samples, size_t n)
@@ -332,24 +337,28 @@ void QmxRadio::set(const std::string &text)
 }
 
 /// Send a get command; its reply without the two-letter code, or nothing.
+/// `refused_` tells a '?;' from silence.
 std::optional<std::string> QmxRadio::query(const std::string &cmd)
 {
     if (dirty_ && cmd != "ID") {           // swallow errors from earlier sets
         dirty_ = false;
         query("ID");
     }
+    refused_ = false;
     write(cmd + ";");
+    const std::string code = cmd.substr(0, 2);   // MM0|1?; is answered MM...
     const double end = monotonic() + 0.4;
     for (;;) {
         std::string tok;
         if (!token(end, tok))
             return std::nullopt;
-        if (tok.rfind(cmd, 0) == 0) {
+        if (tok.rfind(code, 0) == 0) {
             last_ok_ = monotonic();
             return tok.substr(2);
         }
         if (tok == "?" && cmd != "ID") {
             last_ok_ = monotonic();
+            refused_ = true;
             return std::nullopt;
         }
     }
@@ -453,6 +462,7 @@ void QmxRadio::end_tx()
     t_set_ = monotonic();
     fwd_power = NAN;
     swr = NAN;
+    t_sr_ = 0.0;                           // did that over trip the SWR protection?
 }
 
 // ---- CW key ------------------------------------------------------------------
@@ -491,6 +501,123 @@ void QmxRadio::key_hang(double now)
         throw IoError(std::strerror(errno));
 }
 
+// ---- CW text (KY) ----------------------------------------------------------------
+
+bool QmxRadio::send_cw(const std::string &text)
+{
+    const std::string t = qmx::cw_text(text);
+    if (t.empty())
+        return false;
+    {
+        std::lock_guard<std::mutex> g(cw_lock_);
+        if (!cw_q_.empty())
+            cw_q_ += ' ';
+        cw_q_ += t;
+    }
+    cw_stop_ = false;
+    cw_sending = true;
+    return true;
+}
+
+void QmxRadio::stop_cw()
+{
+    {
+        std::lock_guard<std::mutex> g(cw_lock_);
+        cw_q_.clear();
+    }
+    cw_stop_ = true;
+}
+
+/// Hand queued text to the radio as its buffer empties. KY; says 2 when the
+/// radio is idle, 0 while sending with at least a quarter of the buffer free,
+/// 1 when it is fuller than that.
+void QmxRadio::feed_cw(double now)
+{
+    t_ky_ = now;
+    if (cw_stop_.exchange(false)) {
+        // the manual names no abort for KY outside TS-480 compatibility mode;
+        // RX; ends the transmission and the poll below finds the buffer state
+        set("RX;");
+        cw_in_radio_ = true;
+    }
+    const std::optional<long long> state = to_int(query("KY"));
+    if (!state) {
+        if (refused_) {                    // a radio without KY
+            std::lock_guard<std::mutex> g(cw_lock_);
+            cw_q_.clear();
+            cw_in_radio_ = false;
+            cw_sending = false;
+        }
+        return;
+    }
+    std::string chunk;
+    {
+        std::lock_guard<std::mutex> g(cw_lock_);
+        // a little short of the buffer's size and of a quarter of it: never
+        // overflow it, which would lose the whole message
+        if (*state == 2)
+            chunk = qmx::cw_chunk(cw_q_, qmx::KY_BUFFER - 16);
+        else if (*state == 0)
+            chunk = qmx::cw_chunk(cw_q_, qmx::KY_BUFFER / 4 - 4);
+        if (!chunk.empty() || hw_tx)
+            t_cw_active_ = now;
+        if (!chunk.empty())
+            cw_in_radio_ = true;
+        else if (*state == 2 || (cw_q_.empty() && now - t_cw_active_ > 2.0))
+            cw_in_radio_ = false;          // idle, or a radio that never says KY2 (TS-480 mode)
+        cw_sending = !cw_q_.empty() || cw_in_radio_;
+    }
+    if (!chunk.empty())
+        set("KY " + chunk + ";");
+}
+
+// ---- jobs ------------------------------------------------------------------------
+
+void QmxRadio::post(std::function<bool(Cat &)> job, std::function<void()> gone)
+{
+    std::lock_guard<std::mutex> g(job_lock_);
+    if (!alive_) {
+        if (gone)
+            gone();
+        return;
+    }
+    jobs_.emplace_back(std::move(job), std::move(gone));
+}
+
+void QmxRadio::drop_jobs()
+{
+    std::deque<std::pair<std::function<bool(Cat &)>, std::function<void()>>> old;
+    {
+        std::lock_guard<std::mutex> g(job_lock_);
+        old.swap(jobs_);
+    }
+    for (auto &j : old)
+        if (j.second)
+            j.second();
+}
+
+/// The first job, for up to 50 ms; the rest of the loop runs in between.
+void QmxRadio::run_jobs()
+{
+    std::function<bool(Cat &)> job;
+    {
+        std::lock_guard<std::mutex> g(job_lock_);
+        if (jobs_.empty())
+            return;
+        job = jobs_.front().first;
+    }
+    Cat cat{[this](const std::string &cmd) { return query(cmd); },
+            [this](const std::string &cmd) { set(cmd + ";"); }};
+    const double t0 = monotonic();
+    bool more;
+    while ((more = job(cat)) && monotonic() - t0 < 0.05) {
+    }
+    if (!more) {
+        std::lock_guard<std::mutex> g(job_lock_);
+        jobs_.pop_front();
+    }
+}
+
 // ---- thread ------------------------------------------------------------------
 
 void QmxRadio::run()
@@ -525,6 +652,15 @@ void QmxRadio::run()
         }
         tx_state = TX_NONE;
         hw_tx = false;
+        rit = 0;
+        rit_on = false;
+        {
+            std::lock_guard<std::mutex> g(cw_lock_);
+            cw_q_.clear();
+            cw_in_radio_ = false;
+            cw_sending = false;
+        }
+        drop_jobs();
         {
             std::lock_guard<std::mutex> g(out_lock_);
             out_.reset();
@@ -551,11 +687,13 @@ void QmxRadio::session()
     sent_freq = sent_tx_ = -1;
     sent_mode_.reset();
     split_ = check_ft_ = tx_moved_ = false;
-    need_lo_ = has_pl_ = has_ft_ = true;
+    need_lo_ = has_pl_ = has_ft_ = has_if_ = has_sr_ = true;
+    sent_wpm_ = 0;
     double now = monotonic();
     last_iq_ = now;
     std::string audio_err = start_iq();
     double t_audio = now, t_poll = now, t_tq = now;
+    t_sr_ = t_ky_ = 0.0;
 
     while (alive_) {
         now = monotonic();
@@ -594,8 +732,23 @@ void QmxRadio::session()
             need_lo_ = true;
         }
 
+        const int wpm = cw_wpm;
+        if (wpm > 0 && wpm != sent_wpm_ && tx_state == TX_NONE) {
+            char ks[16];
+            std::snprintf(ks, sizeof ks, "KS%03d;", std::clamp(wpm, 5, 60));
+            set(ks);
+            sent_wpm_ = wpm;
+        }
+        if (reset_swr_.exchange(false)) {
+            set("SR0;");
+            t_sr_ = 0.0;                   // and read it back at once
+        }
+
+        const bool cw_busy = cw_sending || cw_stop_;
         if (need_lo_ && !tx_moved_ && now - t_set_ > 0.15) {
             read_lo();
+        } else if (cw_busy && tx_state == TX_NONE && now - t_ky_ > 0.1) {
+            feed_cw(now);                  // the radio transmits it: hw_tx below
         } else if (tx_state != TX_NONE || hw_tx) {
             if (now - t_poll > 0.25) {     // also keeps the QMX's CAT timeout at bay
                 t_poll = now;
@@ -603,17 +756,26 @@ void QmxRadio::session()
             }
             if (hw_tx && now - t_tq > 0.1) {
                 t_tq = now;
-                read_tq(now);
+                read_status(now);
             }
         } else if (check_ft_) {            // did the radio take FT1? if not, split
             check_ft_ = false;             // moves VFO A for each over instead
             has_ft_ = to_int(query("FT")) == 1;
         } else if (now - t_tq > 0.1) {     // keyed at the radio? (PTT, key, paddle)
             t_tq = now;
-            read_tq(now);
-        } else if (now - t_poll > 0.3) {
+            read_status(now);
+        } else if (!has_if_ && now - t_poll > 0.3) {
             t_poll = now;
             follow_panel(now);
+        } else if (has_sr_ && now - t_sr_ > 1.0) {
+            t_sr_ = now;
+            const std::optional<long long> sr = to_int(query("SR"));
+            if (sr)
+                swr_locked = *sr == 1;
+            else if (refused_)             // firmware before 1_04_004
+                has_sr_ = false;
+        } else if (!cw_busy) {
+            run_jobs();
         }
 
         // ---- health
@@ -661,11 +823,18 @@ void QmxRadio::read_lo()
         if_offset = int(off);
 }
 
-/// Pick up tuning and mode changes made with the radio's own knobs.
+/// Pick up tuning and mode changes made with the radio's own knobs
+/// (firmware without IF;).
 void QmxRadio::follow_panel(double now)
 {
     std::optional<long long> f = to_int(query("FA"));
     std::optional<long long> md = to_int(query("MD"));
+    follow(now, f, md);
+}
+
+/// The radio's own VFO A frequency and mode, as just read.
+void QmxRadio::follow(double now, std::optional<long long> f, std::optional<long long> md)
+{
     if (now - t_set_ < 0.6 || dirty_)
         return;
     std::optional<Mode> name = md ? md_mode(*md) : std::nullopt;
@@ -690,14 +859,41 @@ void QmxRadio::follow_panel(double now)
     }
 }
 
+/// What the radio is doing: IF; in one go (transmitting, RIT, VFO A and
+/// mode), else TQ; with FA; and MD; read by follow_panel().
+void QmxRadio::read_status(double now)
+{
+    if (has_if_) {
+        const std::optional<std::string> r = query("IF");
+        const std::optional<qmx::Status> s = r ? qmx::parse_if(*r) : std::nullopt;
+        if (!s) {
+            if (refused_)
+                has_if_ = false;
+            return;
+        }
+        if (s->rit_on != rit_on || (s->rit_on && s->rit != rit)) {
+            rit = s->rit;                  // the receiver follows: PL; has the LO moved
+            rit_on = s->rit_on;
+            need_lo_ = true;
+            t_set_ = now;
+        }
+        keyed(now, s->tx);
+        // the frequency is VFO B while transmitting in split: only follow on receive
+        if (!s->tx && !hw_tx && tx_state == TX_NONE)
+            follow(now, s->freq, s->mode);
+        return;
+    }
+    if (const std::optional<long long> tq = to_int(query("TQ")))
+        keyed(now, *tq == 1);
+}
+
 /// Is the radio transmitting? Noticed here when it was keyed at the radio
 /// itself; hw_tx holds over short gaps (CW between elements, semi break-in).
-void QmxRadio::read_tq(double now)
+void QmxRadio::keyed(double now, bool tx)
 {
-    const std::optional<long long> tq = to_int(query("TQ"));
-    if (!tq || tx_state != TX_NONE)
+    if (tx_state != TX_NONE)
         return;
-    if (*tq == 1) {
+    if (tx) {
         if (!hw_tx) {
             fwd_power = NAN;
             swr = NAN;
@@ -708,6 +904,7 @@ void QmxRadio::read_tq(double now)
         hw_tx = false;
         fwd_power = NAN;
         swr = NAN;
+        t_sr_ = 0.0;                       // did that over trip the SWR protection?
     }
 }
 
