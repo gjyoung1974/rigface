@@ -209,7 +209,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends xvfb xauth dbus libgl1 libegl1 \
-            libwayland-client0 libfontconfig1 fonts-dejavu-core libasound2t64 file
+            libwayland-client0 libfontconfig1 libharfbuzz0b libfribidi0 fonts-dejavu-core \
+            libasound2t64 file
       - name: Unpack and check the libraries
         run: |
           chmod +x rigface-*.AppImage
