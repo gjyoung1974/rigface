@@ -117,6 +117,28 @@ const std::vector<Step> STEPS = {
          check("mode/filter/agc/step",
                p.rx.mode() == Mode::CW && p.cfg["agc"].str() == "SLOW" && p.step() == 1000
                    && p.scope->pass_lo == -125 && p.scope->pass_hi == 125);
+         p.scope->on_passband(-403, 125, false);         // drag the low edge
+         check("passband edge drag", p.scope->pass_lo == -400 && p.scope->pass_hi == 125);
+         p.scope->on_passband(-300, 225, true);          // drag the shift strip
+         check("passband shift", p.scope->pass_lo == -300 && p.scope->pass_hi == 225);
+         p.scope->on_passband(400, 225, false);          // past the other edge
+         check("passband minimum width", p.scope->pass_lo == 175 && p.scope->pass_hi == 225);
+         p.scope->on_passband(1960, 2010, true);         // past the mode's limit
+         check("passband shift limit", p.scope->pass_lo == 1950 && p.scope->pass_hi == 2000);
+         p.cycle_filter();
+         p.cycle_filter();
+         p.cycle_filter();
+         check("passband kept with its filter", p.scope->pass_lo == 1950);
+         p.scope->on_passband_reset();
+         check("passband reset", p.scope->pass_lo == -125 && p.scope->pass_hi == 125
+                                     && !p.passband_edited(Mode::CW, 2));
+         check("band plan on scope", p.scope->band_plan.size() > 20);
+         p.toggle_peak();
+         p.cycle_avg();
+         check("PEAK and AVG keys", !p.scope->peak_hold && p.scope->avg == 0.2);
+         p.toggle_peak();
+         p.cycle_avg();
+         p.cycle_avg();
          for (const char *k : {"1", "4", "period", "0", "7", "4"})
              key(p, k);
          check("entry shown", p.freq->entry == std::optional<std::string>("14.074"));
@@ -130,6 +152,14 @@ const std::vector<Step> STEPS = {
          check("digit and click tuning", vfo_freq(p) == 14'077'000);
      }},
     {300, [](Panel &p) {
+         check("peak hold above trace", [&] {
+             if (!p.scope->peak_hold || !p.scope->peak || !p.scope->db)
+                 return false;
+             for (int i = 0; i < BINS; ++i)
+                 if ((*p.scope->peak)[i] < (*p.scope->db)[i])
+                     return false;
+             return true;
+         }());
          check("radio follows VFO", p.radio->rx_freq == 14'077'000 && p.radio->tx_freq == 14'077'000);
          p.select_band("40");
          p.select_band("20");

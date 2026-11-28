@@ -327,30 +327,61 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
     pointer_.attach(widget, std::move(on_step));
     GtkGesture *d = gtk_gesture_drag_new();
     g_signal_connect(d, "drag-begin",
-                     G_CALLBACK(+[](GtkGestureDrag *, double x, double, gpointer data) {
+                     G_CALLBACK(+[](GtkGestureDrag *, double x, double y, gpointer data) {
                          auto *self = static_cast<Scope *>(data);
-                         self->drag_ = (Drag{x, self->center, false});  // parens: commas inside a macro argument
+                         // parens: commas inside a macro argument
+                         self->drag_ = (Drag{x, self->center, false, self->grab_at(x, y),
+                                             self->pass_lo, self->pass_hi});
                      }),
                      this);
     g_signal_connect(d, "drag-update",
                      G_CALLBACK(+[](GtkGestureDrag *, double dx, double, gpointer data) {
                          auto *self = static_cast<Scope *>(data);
-                         if (self->drag_ && (self->drag_->moved || std::fabs(dx) > 5)) {
-                             self->drag_->moved = true;
-                             self->on_tune_(double(self->drag_->center) - dx * self->hz_per_px()
-                                                + self->mark,
-                                            false);
+                         if (!self->drag_ || !(self->drag_->moved || std::fabs(dx) > 3))
+                             return;
+                         Drag &dr = *self->drag_;
+                         const double dhz = dx * self->hz_per_px();
+                         if (dr.grab == Grab::PAN) {
+                             if (!dr.moved && std::fabs(dx) <= 5)
+                                 return;
+                             dr.moved = true;
+                             self->on_tune_(double(dr.center) - dhz + self->mark, false);
+                             return;
                          }
+                         dr.moved = true;
+                         if (!self->on_passband)
+                             return;
+                         if (dr.grab == Grab::LO)
+                             self->on_passband(dr.lo + dhz, dr.hi, false);
+                         else if (dr.grab == Grab::HI)
+                             self->on_passband(dr.lo, dr.hi + dhz, false);
+                         else
+                             self->on_passband(dr.lo + dhz, dr.hi + dhz, true);
                      }),
                      this);
     g_signal_connect(d, "drag-end",
                      G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer data) {
                          auto *self = static_cast<Scope *>(data);
                          if (self->drag_ && !self->drag_->moved) {
-                             const double w = std::max(1, gtk_widget_get_width(self->widget));
-                             self->on_tune_(
-                                 double(self->center) + (self->drag_->x / w - 0.5) * self->rate,
-                                 true);
+                             if (self->drag_->grab == Grab::SHIFT) {
+                                 // the shift strip does not tune; double-click it to reset
+                                 const int64_t now = g_get_monotonic_time();
+                                 int dbl_ms = 400;
+                                 g_object_get(gtk_widget_get_settings(self->widget),
+                                              "gtk-double-click-time", &dbl_ms, nullptr);
+                                 if (now - self->handle_click_t_ < int64_t(dbl_ms) * 1000) {
+                                     self->handle_click_t_ = 0;
+                                     if (self->on_passband_reset)
+                                         self->on_passband_reset();
+                                 } else {
+                                     self->handle_click_t_ = now;
+                                 }
+                             } else {
+                                 const double w = std::max(1, gtk_widget_get_width(self->widget));
+                                 self->on_tune_(
+                                     double(self->center) + (self->drag_->x / w - 0.5) * self->rate,
+                                     true);
+                             }
                          }
                          self->drag_.reset();
                      }),
@@ -367,6 +398,21 @@ Scope::Scope(OnTune on_tune, OnStep on_step)
                      }),
                      this);
     gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(rc));
+    // show what a drag would do: resize an edge, shift the passband, or pan
+    GtkEventController *mo = gtk_event_controller_motion_new();
+    g_signal_connect(mo, "motion",
+                     G_CALLBACK(+[](GtkEventControllerMotion *, double x, double y, gpointer data) {
+                         auto *self = static_cast<Scope *>(data);
+                         if (self->drag_)
+                             return;
+                         const Grab g = self->grab_at(x, y);
+                         gtk_widget_set_cursor_from_name(
+                             self->widget, g == Grab::LO || g == Grab::HI ? "col-resize"
+                                           : g == Grab::SHIFT             ? "grab"
+                                                                          : nullptr);
+                     }),
+                     this);
+    gtk_widget_add_controller(widget, mo);
 }
 
 // ---- data
@@ -375,6 +421,7 @@ void Scope::clear()
 {
     avg_.reset();
     db.reset();
+    peak.reset();
     std::fill(wf_.begin(), wf_.end(), 0);
     queue_draw();
 }
@@ -391,12 +438,22 @@ void Scope::push(const std::vector<float> &power)
         avg_ = p;
     } else {
         for (int i = 0; i < BINS; ++i)
-            (*avg_)[i] += 0.45 * (p[i] - (*avg_)[i]);
+            (*avg_)[i] += std::clamp(avg, 0.05, 1.0) * (p[i] - (*avg_)[i]);
     }
     std::vector<double> level(BINS);
     for (int i = 0; i < BINS; ++i)
         level[i] = 10 * std::log10((*avg_)[i] + 1e-20);
     floor += (db ? 0.05 : 0.3) * (percentile(level, 30) - floor);
+    // peak hold: each bin keeps its highest level, falling back at PEAK_DECAY
+    const int64_t now = g_get_monotonic_time();
+    if (!peak) {
+        peak = level;
+    } else {
+        const double fall = PEAK_DECAY * std::min(1.0, (now - peak_t_) / 1e6);
+        for (int i = 0; i < BINS; ++i)
+            (*peak)[i] = std::max(level[i], (*peak)[i] - fall);
+    }
+    peak_t_ = now;
     db = std::move(level);
     if (++tick_ % 2 == 0) {
         std::memmove(wf_.data() + BINS, wf_.data(), size_t(WF_ROWS - 1) * BINS * sizeof(uint32_t));
@@ -420,6 +477,7 @@ void Scope::retune(int64_t new_center)
     if (k >= size_t(BINS)) {
         std::fill(wf_.begin(), wf_.end(), 0);
         avg_.reset();
+        peak.reset();
         return;
     }
     const size_t keep = BINS - k;
@@ -440,6 +498,16 @@ void Scope::retune(int64_t new_center)
         else
             std::memmove(a + k, a, keep * sizeof(double));
     }
+    if (peak) {
+        double *a = peak->data();
+        if (n > 0) {
+            std::memmove(a, a + k, keep * sizeof(double));
+            std::fill(a + keep, a + BINS, -300.0);
+        } else {
+            std::memmove(a + k, a, keep * sizeof(double));
+            std::fill(a, a + k, -300.0);
+        }
+    }
 }
 
 // ---- input
@@ -449,6 +517,26 @@ double Scope::hz_per_px() const
     return double(rate) / std::max(1, gtk_widget_get_width(widget));
 }
 
+/// What a press at (x, y) would grab: a passband edge anywhere in the spectrum,
+/// the shift strip along the top of the passband, or else the whole display.
+Scope::Grab Scope::grab_at(double x, double y) const
+{
+    if (!on_passband || y < 0 || y >= spec_h_)
+        return Grab::PAN;
+    const double w = std::max(1, gtk_widget_get_width(widget));
+    const double x0 = (double(mark + pass_lo) / rate + 0.5) * w;
+    const double x1 = (double(mark + pass_hi) / rate + 0.5) * w;
+    const double tol = 5;
+    if (y < HANDLE_H && x > x0 + 2 && x < x1 - 2 && x1 - x0 > 3 * tol)
+        return Grab::SHIFT;
+    const double d0 = std::fabs(x - x0), d1 = std::fabs(x - x1);
+    if (std::min(d0, d1) <= tol)
+        return d0 < d1 || (d0 == d1 && x < x0) ? Grab::LO : Grab::HI;
+    if (y < HANDLE_H && x > x0 && x < x1)  // too narrow for a separate strip
+        return Grab::SHIFT;
+    return Grab::PAN;
+}
+
 // ---- drawing
 
 void Scope::draw(cairo_t *cr, int w, int h)
@@ -456,11 +544,32 @@ void Scope::draw(cairo_t *cr, int w, int h)
     const int scale_h = 18;
     const int spec_h = std::max(40, int((h - scale_h) * 0.42));
     const int wf_y = spec_h + scale_h;
+    spec_h_ = spec_h;
     cairo_set_source_rgb(cr, 0.012, 0.03, 0.07);
     cairo_rectangle(cr, 0, 0, w, spec_h);
     cairo_fill(cr);
 
     auto fx = [&](double off) { return (off / rate + 0.5) * w; };
+    auto fabs_x = [&](double f) { return fx(f - double(center)); };   // absolute Hz to x
+
+    // outside the amateur bands: a faint red wash over the spectrum
+    if (!band_plan.empty()) {
+        std::vector<std::pair<double, double>> in;      // band spans on screen, sorted
+        for (const PlanSegment &sgm : band_plan)
+            if (sgm.kind == PlanSegment::BAND)
+                in.emplace_back(std::max(0.0, fabs_x(sgm.lo)), std::min(double(w), fabs_x(sgm.hi)));
+        std::sort(in.begin(), in.end());
+        cairo_set_source_rgba(cr, 0.6, 0.08, 0.08, 0.16);
+        double x = 0;
+        for (const auto &[a, b] : in) {
+            if (a > x)
+                cairo_rectangle(cr, x, 0, a - x, spec_h);
+            x = std::max(x, b);
+        }
+        if (x < w)
+            cairo_rectangle(cr, x, 0, w - x, spec_h);
+        cairo_fill(cr);
+    }
 
     // frequency grid and labels
     double step = 2e5;
@@ -487,6 +596,35 @@ void Scope::draw(cairo_t *cr, int w, int h)
         }
     }
 
+    // band plan: sub-band bars along the bottom of the scale, band edges in red
+    const double hz_lo = double(center) - rate / 2.0, hz_hi = double(center) + rate / 2.0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (const PlanSegment &sgm : band_plan) {
+            if ((sgm.kind == PlanSegment::BAND) != (pass == 0) || sgm.hi < hz_lo || sgm.lo > hz_hi)
+                continue;
+            switch (sgm.kind) {
+            case PlanSegment::BAND: cairo_set_source_rgba(cr, 0.6, 0.65, 0.72, 0.45); break;
+            case PlanSegment::CW: cairo_set_source_rgba(cr, 1.0, 0.72, 0.25, 0.8); break;
+            case PlanSegment::DIGI: cairo_set_source_rgba(cr, 0.3, 0.88, 0.55, 0.8); break;
+            case PlanSegment::PHONE: cairo_set_source_rgba(cr, 0.82, 0.45, 1.0, 0.8); break;
+            }
+            const double a = std::max(0.0, fabs_x(sgm.lo)), b = std::min(double(w), fabs_x(sgm.hi));
+            cairo_rectangle(cr, a, spec_h + scale_h - 3, std::max(1.0, b - a), 3);
+            cairo_fill(cr);
+        }
+    cairo_set_source_rgba(cr, 1.0, 0.25, 0.2, 0.7);
+    for (const PlanSegment &sgm : band_plan) {
+        if (sgm.kind != PlanSegment::BAND)
+            continue;
+        for (double e : {sgm.lo, sgm.hi})
+            if (hz_lo <= e && e <= hz_hi) {
+                const double x = std::nearbyint(fabs_x(e)) + 0.5;
+                cairo_move_to(cr, x, 0);
+                cairo_line_to(cr, x, spec_h + scale_h);
+            }
+    }
+    cairo_stroke(cr);
+
     // dB grid
     const double top = floor + 62, bottom = floor - 8;
     auto fy = [&](double level) { return spec_h * (top - level) / (top - bottom); };
@@ -505,6 +643,17 @@ void Scope::draw(cairo_t *cr, int w, int h)
     cairo_set_source_rgba(cr, 0.35, 0.6, 1.0, 0.22);
     cairo_rectangle(cr, x0, 0, std::max(2.0, x1 - x0), spec_h);
     cairo_fill(cr);
+    if (on_passband) {                     // the shift strip and draggable edges
+        cairo_set_source_rgba(cr, 0.45, 0.7, 1.0, 0.35);
+        cairo_rectangle(cr, x0, 0, std::max(2.0, x1 - x0), HANDLE_H);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 0.6, 0.8, 1.0, 0.55);
+        for (double e : {x0, x1}) {
+            cairo_move_to(cr, std::nearbyint(e) + 0.5, 0);
+            cairo_line_to(cr, std::nearbyint(e) + 0.5, spec_h);
+        }
+        cairo_stroke(cr);
+    }
 
     // spectrum trace
     if (live && db) {
@@ -521,6 +670,20 @@ void Scope::draw(cairo_t *cr, int w, int h)
         cairo_pattern_destroy(grad);
         cairo_fill_preserve(cr);
         cairo_set_source_rgb(cr, 0.85, 0.93, 1.0);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+    }
+
+    // peak hold: a thin line above the trace
+    if (live && peak_hold && peak) {
+        for (int i = 0; i < BINS; ++i) {
+            const double y = std::max(0.0, std::min(double(spec_h), fy((*peak)[i])));
+            if (i == 0)
+                cairo_move_to(cr, 0.5 * (double(w) / BINS), y);
+            else
+                cairo_line_to(cr, (i + 0.5) * (double(w) / BINS), y);
+        }
+        cairo_set_source_rgba(cr, 1.0, 0.78, 0.3, 0.55);
         cairo_set_line_width(cr, 1);
         cairo_stroke(cr);
     }
@@ -593,7 +756,23 @@ void Scope::draw(cairo_t *cr, int w, int h)
     if (pointer_.px && live) {
         font(cr, 11);
         const double f = double(center) + (*pointer_.px / w - 0.5) * rate;
-        const std::string label = fmt("%.3f kHz", f / 1e3);
+        std::string label = fmt("%.3f kHz", f / 1e3);
+        if (!band_plan.empty()) {          // which part of the band plan it is in
+            const char *where = "OUT OF BAND";
+            for (const PlanSegment &sgm : band_plan)
+                if (sgm.lo <= f && f < sgm.hi) {
+                    if (sgm.kind == PlanSegment::BAND && std::strcmp(where, "OUT OF BAND") == 0)
+                        where = "";
+                    else if (sgm.kind == PlanSegment::CW)
+                        where = "CW";
+                    else if (sgm.kind == PlanSegment::DIGI)
+                        where = "DIGI";
+                    else if (sgm.kind == PlanSegment::PHONE)
+                        where = "PHONE";
+                }
+            if (*where)
+                label += std::string("  ") + where;
+        }
         const double tw = advance(cr, label);
         const double tx = std::min(std::max(*pointer_.px + 10, 2.0), w - tw - 8);
         cairo_set_source_rgba(cr, 0, 0, 0, 0.7);

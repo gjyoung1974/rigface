@@ -28,6 +28,9 @@ Thus far two radios are supported:
 | Enter a frequency | type it and press Enter (`7.1` or `14074` = MHz / kHz) |
 | Band | band keys; each band remembers its last frequency and mode |
 | Filter / AGC / NB / NR / step / span | FUNC keys cycle through the choices |
+| Filter width | drag an edge of the shaded passband on the scope |
+| IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
+| Peak hold / trace averaging | PEAK and AVG keys |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
 | Transmit | TRANSMIT toggles; Esc always returns to receive |
 | Carrier | TUNE, or TRANSMIT in CW mode |
@@ -35,6 +38,17 @@ Thus far two radios are supported:
 The other VFO is drawn on the scope as a dashed passband; with SPLIT on it
 turns red and is labelled TX, and while transmitting the big readout shows
 the transmit frequency. In split the transmitter uses the receive VFO's mode.
+
+Each of a mode's three filters (FIL1–3) keeps its own dragged width and
+shift, marked `*` on the FILTER key. **PEAK** draws a thin amber trace that
+holds each signal's peak and falls back at 10 dB/s, so a signal fading with
+QSB stays visible; **AVG** sets how much the live trace is smoothed.
+
+Under the scope's frequency scale, coloured bars mark the band plan: amber
+CW, green digital, violet phone (a simplified ARRL / IARU Region 2 plan, so
+check your own licence). Band edges are red lines, outside the bands the
+scope is tinted red, and the cursor readout names the segment or says
+OUT OF BAND.
 
 **DIGI** is upper sideband for FT8, JS8Call and the like: the widest data
 filter (50–3000 Hz) and the transmit audio sent at the level the program
