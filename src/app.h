@@ -99,6 +99,17 @@ public:
     void set_other_freq(double hz);
     void cycle_nb();
     void cycle_nr();
+    void toggle_anf();
+    void cycle_apf();
+    /// CW pitch: the tone a signal on the dial makes, Hz; the APF sits on it.
+    void set_cw_pitch(int hz);
+    void cycle_pitch(int dir = 1);
+    /// Scope floor: AUTO follows the noise, HOLD keeps it where it is.
+    void toggle_floor();
+    /// CW: move the dial onto the strongest signal near `hz` (absolute; else
+    /// in and around the passband), so it sounds at the CW pitch. Within `tol`
+    /// Hz of `hz`. Returns the retune in Hz, or empty if no signal was found.
+    std::optional<double> zero_beat(std::optional<double> hz = std::nullopt, double tol = 0);
     void set_tx(bool on, bool tune = false);
     void on_digit_tune(std::optional<int64_t> delta, int steps);
     void on_scope_tune(double f, bool snap);
@@ -177,7 +188,7 @@ public:
     GtkWidget *status_label = nullptr, *addr_entry = nullptr;
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
               *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
-              *b_nr = nullptr;
+              *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr;
     GtkWidget *clock = nullptr, *vfo_label = nullptr, *sub_label = nullptr;
     std::unique_ptr<FreqDisplay> freq;
     std::unique_ptr<Meter> meter;
@@ -185,8 +196,8 @@ public:
     std::vector<std::pair<std::string, Key>> band_keys;        // in BANDS order
     std::vector<std::pair<Mode, Key>> mode_keys;
     std::map<std::string, GtkWidget *> sliders;
-    Key k_fil, k_agc, k_nb, k_nr, k_step, k_span, k_ab, k_aeqb, k_split, k_tune, k_tx,
-        k_peak, k_avg;
+    Key k_fil, k_agc, k_nb, k_nr, k_anf, k_apf, k_step, k_span, k_ab, k_aeqb, k_split, k_tune,
+        k_tx, k_peak, k_avg, k_floor, k_pitch, k_spot;
 
     Key &band_key(const std::string &name);
     Key &mode_key(Mode m);
@@ -216,6 +227,12 @@ private:
 
     long ticks_ = 0;
     std::deque<double> levels_;            // the last second of passband levels, dBFS
+    // for zero-beat: the receiver's spectrum, each bin's peak falling back
+    // ~15 dB/s, so a keyed CW signal is still there between its elements
+    std::vector<float> spot_;
+    int64_t spot_center_ = 0;              // the I/Q centre it was taken at, Hz
+    int spot_rate_ = 0;
+    int spot_frames_ = 0;
     double conn_t_ = 0.0;
     guint tick_id_ = 0;
     bool closed_ = false;

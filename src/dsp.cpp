@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 
 namespace rigface::dsp {
@@ -350,6 +351,118 @@ void NoiseReduction::frame(int level)
     std::fill(acc_.begin() + HOP, acc_.end(), 0.0f);
 }
 
+// ---- automatic notch -------------------------------------------------------
+
+AutoNotch::AutoNotch() : ring_(RING, 0.0f), w_(TAPS, 0.0) {}
+
+void AutoNotch::reset()
+{
+    std::fill(ring_.begin(), ring_.end(), 0.0f);
+    std::fill(w_.begin(), w_.end(), 0.0);
+    pos_ = 0;
+}
+
+void AutoNotch::process(std::vector<float> &a)
+{
+    static_assert(DELAY + SPACING * (TAPS - 1) < int(RING) && (RING & (RING - 1)) == 0);
+    constexpr size_t MASK = RING - 1;
+    double xk[TAPS];
+    for (float &v : a) {
+        const double x = v;
+        ring_[pos_] = v;
+        double y = 0.0, energy = 1e-20;
+        for (int k = 0; k < TAPS; ++k) {
+            xk[k] = ring_[(pos_ - size_t(DELAY + SPACING * k)) & MASK];
+            y += w_[k] * xk[k];
+            energy += xk[k] * xk[k];
+        }
+        const double e = x - y;             // what the past cannot predict
+        const double step = MU * e / energy;
+        for (int k = 0; k < TAPS; ++k)
+            w_[k] = w_[k] * (1.0 - LEAK) + step * xk[k];
+        v = static_cast<float>(e);
+        pos_ = (pos_ + 1) & MASK;
+    }
+}
+
+// ---- audio peak filter -----------------------------------------------------
+
+double apf_q(int level)
+{
+    static const double q[] = {15.0, 20.0, 25.0};
+    return q[std::clamp(level, 1, 3) - 1];
+}
+
+void PeakFilter::set(double hz, double q, double gain_db)
+{
+    const double amp = std::pow(10.0, gain_db / 40.0);
+    const double w0 = TWO_PI * hz / FS;
+    const double alpha = std::sin(w0) / (2.0 * q);
+    const double a0 = 1.0 + alpha / amp;
+    b0_ = (1.0 + alpha * amp) / a0;
+    b1_ = -2.0 * std::cos(w0) / a0;
+    b2_ = (1.0 - alpha * amp) / a0;
+    a1_ = b1_;
+    a2_ = (1.0 - alpha / amp) / a0;
+}
+
+void PeakFilter::reset()
+{
+    z1_ = z2_ = 0.0;
+}
+
+void PeakFilter::process(std::vector<float> &a)
+{
+    for (float &v : a) {                    // transposed direct form II
+        const double x = v;
+        const double y = b0_ * x + z1_;
+        z1_ = b1_ * x - a1_ * y + z2_;
+        z2_ = b2_ * x - a2_ * y;
+        v = static_cast<float>(y);
+    }
+}
+
+double PeakFilter::response(double hz) const
+{
+    using cd = std::complex<double>;
+    const cd z = std::polar(1.0, -TWO_PI * hz / FS);          // z^-1
+    const cd num = b0_ + b1_ * z + b2_ * z * z;
+    const cd den = 1.0 + a1_ * z + a2_ * z * z;
+    return std::abs(num / den);
+}
+
+// ---- spot / zero-beat ------------------------------------------------------
+
+std::optional<double> find_peak(const std::vector<float> &power, int rate, double lo, double hi,
+                                double min_snr_db)
+{
+    const long n = long(power.size());
+    if (n < 8 || rate <= 0 || hi < lo)
+        return std::nullopt;
+    const double bin_hz = double(rate) / double(n);
+    auto bin_of = [&](double hz) { return hz / bin_hz + double(n / 2); };
+    const long b0 = std::max(1L, long(std::ceil(bin_of(lo))));
+    const long b1 = std::min(n - 2, long(std::floor(bin_of(hi))));
+    long at = -1;
+    for (long i = b0; i <= b1; ++i)
+        if (power[i] >= power[i - 1] && power[i] > power[i + 1] && (at < 0 || power[i] > power[at]))
+            at = i;
+    if (at < 0)
+        return std::nullopt;
+    // the noise around it: the median of 64 bins either side
+    std::vector<float> around(power.begin() + std::max(0L, at - 64),
+                              power.begin() + std::min(n, at + 65));
+    std::nth_element(around.begin(), around.begin() + long(around.size() / 2), around.end());
+    const double noise = around[around.size() / 2];
+    if (10.0 * std::log10((power[at] + 1e-30) / (noise + 1e-30)) < min_snr_db)
+        return std::nullopt;
+    const double l = std::log(power[at - 1] + 1e-30), c = std::log(power[at] + 1e-30),
+                 r = std::log(power[at + 1] + 1e-30);
+    const double den = l - 2.0 * c + r;
+    const double frac = den < 0 ? std::clamp(0.5 * (l - r) / den, -0.5, 0.5) : 0.0;
+    return (double(at - n / 2) + frac) * bin_hz;
+}
+
 // ---- receiver --------------------------------------------------------------
 
 Receiver::Receiver()
@@ -520,7 +633,7 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
         for (float &v : a)
             v = static_cast<float>(v - am_dc_);
     } else if (mode == Mode::CW) {
-        const double w = TWO_PI * CW_PITCH / FS;
+        const double w = TWO_PI * std::clamp(int(cw_pitch), CW_PITCH_MIN, CW_PITCH_MAX) / FS;
         for (size_t i = 0; i < k; ++i) {
             const double ph = w * double(n_ + long(i));
             a[i] = static_cast<float>(y[i].real() * std::cos(ph) - y[i].imag() * std::sin(ph));
@@ -530,6 +643,24 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
         for (size_t i = 0; i < k; ++i)
             a[i] = y[i].real();
     }
+    // a CW signal is a steady tone, so the notch would take it out
+    const bool anf_level = anf && mode != Mode::CW;
+    if (anf_level)
+        anf_.process(a);
+    else if (anf_on_)
+        anf_.reset();
+    anf_on_ = anf_level;
+    const int apf_level = mode == Mode::CW ? std::clamp(int(apf), 0, 3) : 0;
+    if (apf_level > 0) {
+        const int pitch = std::clamp(int(cw_pitch), CW_PITCH_MIN, CW_PITCH_MAX);
+        if (apf_level != apf_on_ || pitch != apf_pitch_)
+            apf_.set(pitch, apf_q(apf_level));
+        apf_pitch_ = pitch;
+        apf_.process(a);
+    } else if (apf_on_) {
+        apf_.reset();
+    }
+    apf_on_ = apf_level;
     const int nr_level = nr;
     if (nr_level > 0)
         a = nr_.process(a, nr_level);
