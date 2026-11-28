@@ -9,6 +9,8 @@
 #   ipad       the iPad app (ios/): built for the simulator, and compiled for
 #              a real iPad together with its USB driver; unsigned, so nothing
 #              is published and it is not run
+#   android    the Android app (android/): a debug build with its native
+#              library for arm64 and x86_64; not published and not run
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
@@ -182,6 +184,28 @@ jobs:
           name: ipad-build-logs
           path: build-*.log
 
+  android:
+    name: Android app
+    # Shares src/ with the desktop, so a change there can break it. A debug
+    # build for arm64 and x86_64: Gradle fetches the platform, NDK and CMake
+    # it names. Nothing is signed for release, published or run.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+      - name: The app and its native library
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          ls -l "$apk"
+          unzip -l "$apk" | grep -E "lib/(arm64-v8a|x86_64)/librigface.so"
+          test "$(unzip -l "$apk" | grep -c librigface.so)" = 2
+
   riscv64:
     name: debian13 riscv64 (emulated)
     # GitHub has no riscv64 runners: this runs in a riscv64 container under
@@ -327,8 +351,8 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    # ipad publishes nothing, but a release must not go out with it broken
-    needs: [build, macos, ipad, riscv64, appimage, appimage-test]
+    # ipad and android publish nothing, but a release must not go out with them broken
+    needs: [build, macos, ipad, android, riscv64, appimage, appimage-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
