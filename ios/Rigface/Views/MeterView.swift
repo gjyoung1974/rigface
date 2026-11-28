@@ -103,7 +103,7 @@ struct MeterView: View {
             pos > 0.95 ? Self.red : pos > 0.8 ? Self.amber : Self.cyan
         }
         if s.drvPeak > 0.005 {             // the held peak: a bright tick
-            ctx.fill(Path(CGRect(x: x0 + span * min(1, s.drvPeak) - 1, y: y1 - 1, width: 2, height: barH + 2)),
+            ctx.fill(Path(CGRect(x: x0 + span * CGFloat(min(1, s.drvPeak)) - 1, y: y1 - 1, width: 2, height: barH + 2)),
                      with: .color(.white))
         }
         bar(ctx, x0: x0, y: y2, span: span, height: barH, fraction: max(0, min(1, s.alcDb / 20))) { pos in
