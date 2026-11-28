@@ -35,7 +35,7 @@ Architecture: $ARCH
 Maintainer: ${DEB_MAINTAINER:-gjyoung1974 <gjyoung1974@users.noreply.github.com>}
 Installed-Size: $(du -sk "$STAGE/usr" | cut -f1)
 Depends: $SHLIBS, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-alsa
-Recommends: gstreamer1.0-pulseaudio | gstreamer1.0-pipewire
+Recommends: gstreamer1.0-pulseaudio | gstreamer1.0-pipewire, glib-networking
 Homepage: https://github.com/gjyoung1974/rigface
 Description: GTK 4 front panel for SDR transceivers
  Big frequency readout, S-meter, spectrum scope with waterfall and

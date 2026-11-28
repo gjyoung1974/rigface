@@ -3,7 +3,7 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make test       the rigctld, DSP, keyer and QMX CAT tests; no display or packages needed
+#   make test       the rigctld, DSP, keyer, QMX CAT and spot tests; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
 #   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
@@ -93,11 +93,16 @@ $(BUILD)/test_keyer: tests/test_keyer.cpp src/keyer.cpp src/radio.cpp src/keyer.
 $(BUILD)/test_qmx: tests/test_qmx.cpp src/qmx_cat.cpp src/qmx_cat.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_qmx.cpp src/qmx_cat.cpp
 
-test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx
+# DX cluster and POTA spot parsing alone.
+$(BUILD)/test_spots: tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp src/spots.h src/json.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp
+
+test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx $(BUILD)/test_spots
 	$(BUILD)/test_rigctl
 	$(BUILD)/test_dsp
 	$(BUILD)/test_keyer
 	$(BUILD)/test_qmx
+	$(BUILD)/test_spots
 
 check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui
