@@ -103,3 +103,13 @@ popover.connpop entry { background: #0b0d11; color: #ffffff; min-height: 30px; }
 .setcap { font-size: 13px; font-weight: 700; color: #c9d3df; }
 .hint { font-size: 11px; color: #7d8896; }
 window.settings button.key { padding: 3px 16px; }
+
+.alarm {
+  background: #8a1414;
+  border: 1px solid #3a0000;
+  border-radius: 6px;
+  padding: 4px 6px 4px 12px;
+}
+.alarmtext { color: #ffffff; font-weight: 800; font-size: 13px; letter-spacing: 1px; }
+.menuhead { font-size: 13px; font-weight: 800; letter-spacing: 1px; color: #6fb2ff; }
+.menusub { font-size: 12px; font-weight: 700; color: #9fb6d4; }

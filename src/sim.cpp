@@ -518,6 +518,76 @@ std::string strip(const std::string &s)
     return s.substr(a, b - a);
 }
 
+std::string lower(std::string s)
+{
+    for (char &c : s)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+/// A corner of the QMX configuration menu, for MM / ML (types as in the manual).
+struct MenuNode {
+    std::string name;
+    int type, param;
+    std::string value;
+    std::vector<MenuNode> kids;
+};
+
+std::vector<MenuNode> qmx_menu()
+{
+    return {
+        {"Audio", 0, 0, "", {
+            {"AGC settings", 0, 0, "", {{"Attack", 4, 0, "12", {}}, {"Threshold S", 3, 1, "4", {}}}},
+            {"Sidetone volume", 4, 0, "40", {}},
+        }},
+        {"CW", 0, 0, "", {
+            {"CW Keyer", 0, 0, "", {{"Keyer mode", 5, 3, "IAMBIC A", {}}, {"Keyer speed", 3, 2, "20", {}}}},
+            {"Choose filters", 0, 0, "", {{"50", 7, 6, "ENABLED", {}}, {"100", 7, 6, "DISABLED", {}}}},
+        }},
+        {"System config", 0, 0, "", {
+            {"CAT config", 0, 0, "", {{"MM Effect", 5, 7, "Immediate", {}}, {"Callsign", 2, 10, "N0CALL", {}}}},
+            {"Factory reset", 1, 0, "", {}},
+        }},
+        {"Band config.[16]", 0, 0, "", {}},
+    };
+}
+
+const std::map<int, std::vector<std::string>> QMX_LISTS = {
+    {3, {"Straight", "IAMBIC A", "IAMBIC B", "Ultimatic"}},
+    {6, {"DISABLED", "ENABLED"}},
+    {7, {"Immediate", "On demand"}},
+};
+
+/// The node a '|' path names, by name (any case) or index; nullptr if none.
+MenuNode *menu_find(std::vector<MenuNode> &menu, const std::string &path)
+{
+    std::vector<MenuNode> *level = &menu;
+    MenuNode *node = nullptr;
+    size_t at = 0;
+    for (;;) {
+        const size_t bar = path.find('|', at);
+        const std::string part = path.substr(at, bar == std::string::npos ? bar : bar - at);
+        node = nullptr;
+        if (all_digits(part)) {            // numeric: an index, even if a name is numeric too
+            const size_t i = size_t(std::stoul(part));
+            if (i < level->size())
+                node = &(*level)[i];
+        } else {
+            for (MenuNode &n : *level) {
+                std::string name = n.name;
+                if (const size_t b = name.find('['); b != std::string::npos)
+                    name.erase(b);
+                if (lower(name) == lower(part))
+                    node = &n;
+            }
+        }
+        if (!node || bar == std::string::npos)
+            return node;
+        level = &node->kids;
+        at = bar + 1;
+    }
+}
+
 }  // namespace
 
 int serve_qmx(int iq_port, int parent)
@@ -550,7 +620,12 @@ int serve_qmx(int iq_port, int parent)
     Band band;
     band.rate = 48000;
     std::map<std::string, int64_t> st = {{"FA", 7100000}, {"FB", 7100000}, {"MD", 2}, {"TQ", 0},
-                                         {"KD", 0}, {"Q9", 0}, {"SS", 2}, {"FR", 0}, {"FT", 0}};
+                                         {"KD", 0}, {"Q9", 0}, {"SS", 2}, {"FR", 0}, {"FT", 0},
+                                         {"RT", 0}, {"KS", 20}, {"SR", 0}};
+    int64_t rit = 0;                       // Hz, used while RT1
+    std::string ky;                        // CW text not yet sent
+    double ky_next = 0.0;                  // when its next character is done
+    std::vector<MenuNode> menu = qmx_menu();
     // SIGUSR1 keys and unkeys the radio as its own PTT or paddle would
     static volatile sig_atomic_t hw_key = 0;
     std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
@@ -559,25 +634,103 @@ int serve_qmx(int iq_port, int parent)
     const size_t n = 480;                  // 10 ms per datagram
     double next_t = now_s();
 
-    auto lo = [&st]() -> int64_t {
+    auto lo = [&st, &rit]() -> int64_t {
         const int64_t md = st["MD"];
-        return st["FA"] - QMX_IF - (md == 3 ? QMX_CW : md == 7 ? -QMX_CW : 0);
+        return st["FA"] + (st["RT"] ? rit : 0) - QMX_IF - (md == 3 ? QMX_CW : md == 7 ? -QMX_CW : 0);
+    };
+
+    // MM: menu discovery (path?), Get (path) and Set (path=value)
+    auto mm = [&](const std::string &arg) -> std::string {
+        if (!arg.empty() && arg.back() == '?') {
+            MenuNode *n = menu_find(menu, arg.substr(0, arg.size() - 1));
+            return n ? "MM" + std::to_string(n->type) + "|" + std::to_string(n->param) + "|" + n->name : "?";
+        }
+        const size_t eq = arg.find('=');
+        MenuNode *n = menu_find(menu, arg.substr(0, eq));
+        if (!n || n->type == 0 || n->type == 1 || n->type == 6)
+            return "?";
+        if (eq == std::string::npos)
+            return "MM" + n->value;
+        const std::string v = arg.substr(eq + 1);
+        if (n->type == 5 || n->type == 7) {           // a list: its text, or its index
+            const std::vector<std::string> &l = QMX_LISTS.at(n->param);
+            for (size_t i = 0; i < l.size(); ++i)
+                if (lower(l[i]) == lower(v) || v == std::to_string(i)) {
+                    n->value = l[i];
+                    return "";
+                }
+            return "?";
+        }
+        if ((n->type == 3 || n->type == 4) && !all_digits(v))
+            return "?";
+        if ((n->type == 2 || n->type == 3) && v.size() > size_t(n->param))
+            return "?";
+        if (n->type == 4 && std::stoi(v) > 255)
+            return "?";
+        n->value = v;
+        return "";
     };
 
     // One CAT command -> its reply, or "" if it has none.
     auto cat = [&](const std::string &cmd) -> std::string {
         const std::string code = cmd.substr(0, 2), arg = cmd.size() > 2 ? cmd.substr(2) : "";
-        const bool sending = st["KD"] || st["TQ"];
+        const bool sending = st["KD"] || st["TQ"] || !ky.empty();
         if ((code == "TX" || code == "RX") && arg.empty()) {
-            st["TQ"] = code == "TX";
+            st["TQ"] = code == "TX" && !st["SR"];          // SWR protection: no transmit
+            if (code == "RX")              // (the real radio's behaviour with KY is not documented)
+                ky.clear();
+        } else if (code == "KD" && arg == "1" && st["SR"]) {
+            return "";
+        } else if (code == "KY") {         // CW text for the keyer; TS-480 compatibility off
+            if (arg.empty())
+                return ky.empty() ? "KY2" : ky.size() > 60 ? "KY1" : "KY0";
+            if (arg[0] != ' ' || ky.size() + arg.size() - 1 > 80)
+                return "?";
+            if (ky.empty())
+                ky_next = now_s() + 12.0 / double(std::max<int64_t>(st["KS"], 5));
+            if (!st["SR"])
+                ky += arg.substr(1);
+        } else if (code == "IF" && arg.empty()) {
+            char out[64];
+            const bool tx = st["TQ"] || st["KD"] || !ky.empty();
+            const int64_t rt = rit;
+            std::snprintf(out, sizeof out, "IF%011lld     %c%04lld%d0000%d%d%d0%d000 ",
+                          static_cast<long long>(tx && st["FT"] ? st["FB"] : st["FA"]),
+                          rt < 0 ? '-' : '+', static_cast<long long>(std::llabs(rt)),
+                          int(st["RT"]), int(tx), int(st["MD"]), 0, int(st["FT"]));
+            return out;
+        } else if ((code == "RU" || code == "RD") && all_digits(arg)) {
+            rit += (code == "RU" ? 1 : -1) * std::stoll(arg);
+            rit = std::clamp<int64_t>(rit, -9999, 9999);
+        } else if (code == "RC" && arg.empty()) {
+            rit = 0;
+        } else if (code == "SR") {         // any number resets the lock
+            if (arg.empty())
+                return st["SR"] ? "SR1" : "SR0";
+            st["SR"] = 0;
+        } else if (cmd == "ZZSWR1") {      // the simulator's own: a high-SWR trip
+            st["SR"] = 1;
+            st["TQ"] = st["KD"] = 0;
+            ky.clear();
+        } else if (code == "MM") {
+            return mm(arg);
+        } else if (code == "ML" && all_digits(arg)) {
+            auto l = QMX_LISTS.find(std::stoi(arg));
+            if (l == QMX_LISTS.end())
+                return "?";
+            std::string out = "ML";
+            for (size_t i = 0; i < l->second.size(); ++i)
+                out += (i ? "|" : "") + l->second[i];
+            return out;
+        } else if (code == "MU" && arg.empty()) {
         } else if (code == "TQ" && !arg.empty()) {
             return "?";                    // read only
         } else if (code == "TQ") {         // transmitting, also when keyed with KD1;
-            return st["TQ"] || st["KD"] ? "TQ1" : "TQ0";
+            return st["TQ"] || st["KD"] || !ky.empty() ? "TQ1" : "TQ0";
         } else if (st.count(code)) {
             if (arg.empty()) {
                 char out[32];
-                const int width = (code == "FA" || code == "FB") ? 11 : 1;
+                const int width = (code == "FA" || code == "FB") ? 11 : code == "KS" ? 3 : 1;
                 std::snprintf(out, sizeof out, "%s%0*lld", code.c_str(), width,
                               static_cast<long long>(st[code]));
                 return out;
@@ -588,7 +741,7 @@ int serve_qmx(int iq_port, int parent)
         } else if (cmd == "ID") {
             return "ID020";
         } else if (cmd == "VN") {
-            return "VN1_04_003QMX";
+            return "VN1_04_004QMX";
         } else if (cmd == "PL") {
             return "PL" + std::to_string(lo()) + "|20|22|274|625";
         } else if (cmd == "PC") {
@@ -626,6 +779,10 @@ int serve_qmx(int iq_port, int parent)
         const double now = now_s();
         if (now < next_t)
             continue;
+        while (!ky.empty() && now >= ky_next) {   // KY text goes out a character at a time
+            ky.erase(0, 1);
+            ky_next += 12.0 / double(std::max<int64_t>(st["KS"], 5));
+        }
         if (hw_key != hw_seen) {           // keyed at the radio: a carrier, as in CW
             hw_seen = hw_key;
             st["TQ"] = hw_seen;
@@ -633,9 +790,9 @@ int serve_qmx(int iq_port, int parent)
         }
         band.rx_freq = lo();
         std::vector<cfloat> x;
-        if (st["KD"] || st["TQ"]) {        // receiver sees only our own carrier
+        if (st["KD"] || st["TQ"] || !ky.empty()) {   // receiver sees only our own carrier
             x = band.noise(n, false);
-            if (st["KD"]) {
+            if (st["KD"] || !ky.empty()) {
                 const int64_t tx = st["FT"] ? st["FB"] : st["FA"];
                 Carrier carrier(double(tx - band.rx_freq), band.n0, band.rate);
                 for (cfloat &v : x)

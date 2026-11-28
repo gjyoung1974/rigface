@@ -14,18 +14,29 @@
 // mode (`MD6;`), fed the same way. Split puts the transmit frequency in VFO B
 // (`FB`) and transmits on it (`FT1;`); a radio that refuses FT has VFO A moved
 // to the transmit frequency for each over instead. Transmit keyed at the radio
-// itself (its PTT, key or paddle) is noticed by polling `TQ;` and shown as
-// `hw_tx`. A key read by this program (keyer.h) sends `KD1;` / `KD0;` itself.
+// itself (its PTT, key or paddle) is noticed by polling `IF;` (`TQ;` on
+// firmware without it) and shown as `hw_tx`; IF also carries the radio's RIT,
+// which the receiver follows through the LO that `PL;` reports. A key read by
+// this program (keyer.h) sends `KD1;` / `KD0;` itself.
 //
-// Command reference: "QMX CAT programming manual", firmware 1_04_003.
+// Beyond the Radio interface: CW text for the radio's own keyer (`KY`, fed to
+// its 80-character buffer as it empties, at the speed set with `KS`), the SWR
+// protection lock (`SR`, firmware 1_04_004 on) and jobs that need the port to
+// themselves for a moment, such as reading and writing the configuration menu
+// (`MM` / `ML`, see qmx_cat.h).
+//
+// Command reference: "QMX CAT programming manual", firmware 1_04_004.
 #pragma once
 
+#include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "audio.h"
+#include "qmx_cat.h"
 #include "radio.h"
 
 namespace rigface {
@@ -80,6 +91,33 @@ public:
 
     bool usb_tx_audio = true;              // tell the radio to transmit the audio we send it
 
+    // ---- RIT and SWR protection, as the radio reports them
+    std::atomic<int> rit{0};               // Hz, set at the radio
+    std::atomic<bool> rit_on{false};
+    /// High SWR has locked the transmitter (SR1;) until reset_swr().
+    std::atomic<bool> swr_locked{false};
+    void reset_swr() { reset_swr_ = true; }
+
+    // ---- CW text sent by the radio's own keyer (KY)
+    /// Queue text (see qmx::cw_text); false if nothing in it can be sent.
+    bool send_cw(const std::string &text);
+    /// Drop what is queued and stop the radio sending.
+    void stop_cw();
+    /// Text queued here or still in the radio's buffer.
+    std::atomic<bool> cw_sending{false};
+    /// The radio's keyer speed (KS), sent whenever it changes; 0 leaves it alone.
+    std::atomic<int> cw_wpm{0};
+
+    // ---- jobs with the CAT port to themselves
+    struct Cat {
+        qmx::Query query;                  // "XX...;" -> reply without "XX", nothing on ?; / silence
+        std::function<void(const std::string &)> set;   // commands answering nothing
+    };
+    /// Run `job` in the radio's thread while it receives and has no CW to
+    /// send, again for as long as it returns true, a few calls at a time. Jobs
+    /// still waiting when the radio goes are dropped: run `gone` then, if set.
+    void post(std::function<bool(Cat &)> job, std::function<void()> gone = nullptr);
+
     // For the tests: what the radio's thread is doing.
     std::atomic<int64_t> sent_freq{-1};    // last frequency sent to the radio, -1 = none yet
     std::atomic<int> tx_state{TX_NONE};
@@ -100,7 +138,12 @@ private:
     void end_tx();
     void read_lo();
     void follow_panel(double now);
-    void read_tq(double now);
+    void follow(double now, std::optional<long long> f, std::optional<long long> md);
+    void read_status(double now);
+    void keyed(double now, bool tx);
+    void feed_cw(double now);
+    void run_jobs();
+    void drop_jobs();
     void read_power();
     void key_hang(double now);
 
@@ -129,7 +172,23 @@ private:
     bool has_ft_ = true;                   // the radio takes FT1; false: move VFO A per over
     bool check_ft_ = false;                // read FT back once to find out
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
-    double t_hw_ = 0.0;                    // last time TQ said keyed at the radio
+    double t_hw_ = 0.0;                    // last time IF / TQ said keyed at the radio
+    bool has_if_ = true;                   // the radio answers IF; else TQ; and FA; MD;
+    bool has_sr_ = true;                   // ... SR;
+    bool refused_ = false;                 // the last query was answered '?;'
+    double t_sr_ = 0.0;
+    std::atomic<bool> reset_swr_{false};
+    int sent_wpm_ = 0;
+
+    std::mutex cw_lock_;
+    std::string cw_q_;                     // not yet handed to the radio
+    bool cw_in_radio_ = false;             // handed over, and the radio not yet idle
+    std::atomic<bool> cw_stop_{false};
+    double t_ky_ = 0.0;
+    double t_cw_active_ = 0.0;             // last chunk handed over, or transmitting
+
+    std::mutex job_lock_;
+    std::deque<std::pair<std::function<bool(Cat &)>, std::function<void()>>> jobs_;
     double last_ok_ = 0.0;
     std::atomic<double> last_iq_{0.0};
     std::unique_ptr<IQIn> iq_;
