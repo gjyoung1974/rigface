@@ -127,6 +127,9 @@ public:
 
     /// Microphone audio (48 kHz float) to be transmitted.
     virtual void send_mic(const float *samples, size_t n) = 0;
+    /// Key down / up from a CW key read by this program (keyer::Paddle), from
+    /// any thread; false if this radio cannot be keyed that way, or not now.
+    virtual bool cw_key(bool) { return false; }
     virtual void tx_clear() = 0;
     virtual void close() = 0;
 

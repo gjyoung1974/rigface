@@ -1,0 +1,89 @@
+# Build, test (the GUI smoke test under Xvfb) and package for amd64 and arm64.
+#
+# Built in Debian bookworm, the oldest release targeted, so the .deb installs
+# on Raspberry Pi OS (64-bit) and Debian bookworm or later and Ubuntu 24.04 or
+# later. Pushing a tag v1.2.3 also publishes the packages as a GitHub release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git g++ make pkg-config dpkg-dev \
+            libgtk-4-dev libgstreamer1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa \
+            xvfb xauth dbus
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                   # tags, for the package version
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make -j"$(nproc)"
+
+      - name: Unit tests
+        run: make test
+
+      - name: GUI smoke test
+        env:
+          GSK_RENDERER: cairo              # no GPU under Xvfb
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" make check
+
+      - name: Package
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          make deb
+          dpkg-deb -I build/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rigface-deb-${{ matrix.arch }}
+          path: build/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: debs
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" debs/*.deb --repo "$GITHUB_REPOSITORY" --clobber
