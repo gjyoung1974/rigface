@@ -137,7 +137,8 @@ const char *const DEFAULTS = R"({
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
  "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
- "cw_call": "",
+ "cw_call": "", "band_rf": {}, "xvtr": [],
+ "spots_pota": false, "spots_cluster": "", "spots_call": "", "spots_age": 15,
  "cw_mem": [["CQ", "CQ CQ DE {CALL} {CALL} K"], ["CQ POTA", "CQ POTA DE {CALL} {CALL} K"],
             ["599 TU", "TU 5NN"], ["AGN?", "AGN?"], ["CALL", "{CALL}"], ["QRZ?", "QRZ?"],
             ["RR TU", "RR TU 73"], ["73", "73 TU DE {CALL} E E"]]
@@ -391,19 +392,27 @@ Json load_config()
     if (!ok)
         cfg["vfo"] = defaults.get("vfo");
     cfg["cur"] = int(cfg["cur"].integer() == 1);
-    for (const char *key : {"fil", "bands", "pb"})
+    for (const char *key : {"fil", "bands", "pb", "band_rf"})
         if (!cfg[key].is_object())
             cfg[key] = Json(Json::Object());
     if (cfg["step"].integer() < 1)
         cfg["step"] = 100;
+    if (!cfg["xvtr"].is_array())
+        cfg["xvtr"] = Json(Json::Array());
     return cfg;
 }
 
 std::string fmt_freq(int64_t hz)
 {
-    std::string s = fmt("%08lld", static_cast<long long>(hz));
-    s = s.substr(0, 2) + "." + s.substr(2, 3) + "." + s.substr(5);
-    return s.substr(std::min(s.find_first_not_of('0'), s.size()));
+    // dots between groups of three digits: 7.100.000, 144.200.000
+    const std::string d = std::to_string(std::max<int64_t>(0, hz));
+    std::string s;
+    for (size_t i = 0; i < d.size(); ++i) {
+        if (i && (d.size() - i) % 3 == 0)
+            s += '.';
+        s += d[i];
+    }
+    return s;
 }
 
 std::string fmt_step(int hz)
@@ -473,7 +482,14 @@ struct PanelRig : rigctl::Rig {
     int64_t tx_freq() override { return p.other_vfo()["freq"].integer(); }
     void set_tx_freq(int64_t hz) override { p.set_other_freq(double(hz)); }
     double strength() override { return p.meter->dbm + 73.0; }    // S9 is -73 dBm
-    Caps caps() override { return p.caps(); }
+    Caps caps() override
+    {
+        // transverter bands are tunable too (at their real frequencies)
+        Caps c = p.caps();
+        for (const Xvtr &x : p.transverters())
+            c.freq_hi = std::max(c.freq_hi, x.rf_hi);
+        return c;
+    }
 };
 
 std::string Panel::start_rigctld()
@@ -501,6 +517,7 @@ Panel::Panel(GtkApplication *app_, const Args &args_) : app(app_), args(args_), 
     dsp_thread_ = std::thread(&Panel::dsp_loop, this);
 
     build();
+    apply_transverters();
     apply_caps();
     tick_id_ = g_timeout_add(
         33, +[](gpointer p) -> gboolean { return static_cast<Panel *>(p)->tick(); }, this);
@@ -510,6 +527,13 @@ Panel::Panel(GtkApplication *app_, const Args &args_) : app(app_), args(args_), 
         std::fprintf(stderr, "%s\n", err.c_str());
     if (paddle_error = start_paddle(); !paddle_error.empty())
         std::fprintf(stderr, "%s\n", paddle_error.c_str());
+    pota_feed = std::make_unique<SpotFeed>(
+        [this](std::vector<spots::Spot> got, bool replace) { on_spots(std::move(got), replace); },
+        [this](const std::string &err) { pota_error = err; });
+    cluster_feed = std::make_unique<SpotFeed>(
+        [this](std::vector<spots::Spot> got, bool replace) { on_spots(std::move(got), replace); },
+        [this](const std::string &err) { cluster_error = err; });
+    start_spots();
 
     const std::string saved = cfg["radio"].str();
     if (!args.demo.empty())
@@ -651,7 +675,9 @@ void Panel::build()
     b_apf = badge("APF");
     b_rit = badge("RIT", "warn");
     gtk_widget_set_visible(b_rit, FALSE);
-    for (GtkWidget *b : {b_trx, b_mode, b_fil, b_agc, b_gain, b_split, b_rit, b_nb, b_nr, b_anf, b_apf, b_ovf})
+    b_xvtr = badge("XVTR", "warn");
+    gtk_widget_set_visible(b_xvtr, FALSE);
+    for (GtkWidget *b : {b_trx, b_mode, b_xvtr, b_fil, b_agc, b_gain, b_split, b_rit, b_nb, b_nr, b_anf, b_apf, b_ovf})
         gtk_box_append(GTK_BOX(top), b);
     clock = new_label("", "clock", 1.0f);
     gtk_widget_set_hexpand(clock, TRUE);
@@ -670,8 +696,12 @@ void Panel::build()
         [this](std::optional<int64_t> delta, int steps) { on_digit_tune(delta, steps); });
     gtk_box_append(GTK_BOX(mid), freq->widget);
     meter = std::make_unique<Meter>();
-    gtk_widget_set_valign(meter->widget, GTK_ALIGN_CENTER);
-    gtk_box_append(GTK_BOX(mid), meter->widget);
+    txscope = std::make_unique<TxScope>();
+    GtkWidget *meters = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_valign(meters, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(meters), meter->widget);
+    gtk_box_append(GTK_BOX(meters), txscope->widget);
+    gtk_box_append(GTK_BOX(mid), meters);
     gtk_box_append(GTK_BOX(screen), mid);
 
     scope = std::make_unique<Scope>([this](double f, bool snap) { on_scope_tune(f, snap); },
@@ -682,6 +712,7 @@ void Panel::build()
     scope->on_passband = [this](double lo, double hi, bool shift) { set_passband(lo, hi, shift); };
     scope->on_passband_reset = [this] { reset_passband(); };
     scope->band_plan = band_plan();
+    scope->on_spot = [this](size_t n) { tune_spot(n); };
     gtk_box_append(GTK_BOX(screen), scope->widget);
 
     // --- keys and knobs ---
@@ -691,7 +722,7 @@ void Panel::build()
     gtk_widget_set_hexpand(left, TRUE);
     gtk_box_append(GTK_BOX(controls), left);
 
-    GtkWidget *r = row(left, "BAND");
+    GtkWidget *r = band_row_ = row(left, "BAND");
     for (const Band &b : BANDS) {
         const std::string name = b.name;
         band_keys.emplace_back(name, key(name, [this, name] { select_band(name); }));
@@ -811,6 +842,13 @@ void Panel::build()
             const int v = int(gtk_range_get_value(GTK_RANGE(sc)));
             cfg[name] = v;
             set_label(val, text(v));
+            if (name == "rf_gain") {
+                if (syncing_gain_)         // following the band: apply_all() is under way
+                    return;
+                // the gain is remembered for the band it was set on
+                if (const std::string band = band_name(vfo()["freq"].integer()); !band.empty())
+                    cfg["band_rf"][band] = v;
+            }
             apply_all();
         });
         GtkWidget *cap = new_label(k.name, "rowcap", 0.0f);
@@ -864,6 +902,8 @@ GtkWidget *Panel::build_conn_menu()
         {"QMX settings…", [this] { show_qmx_settings(); }},
         {"QMX menu…", [this] { show_qmx_menu(); }},
         {"CW memories…", [this] { show_cw_memories(); }},
+        {"Spots (POTA, DX cluster)…", [this] { show_spots_settings(); }},
+        {"Transverters…", [this] { show_transverters(); }},
     };
     for (const auto &[label, fn] : items) {
         GtkWidget *b = gtk_button_new_with_label(label);
@@ -903,6 +943,12 @@ void Panel::apply_caps()
     for (const Band &b : BANDS)
         gtk_widget_set_sensitive(band_key(b.name).button,
                                  double(c.freq_lo) <= b.lo && b.hi <= double(c.freq_hi));
+    for (auto &[name, k] : xvtr_keys)      // a transverter's IF must be in the radio's range
+        for (const Xvtr &x : transverters())
+            if (x.name == name)
+                gtk_widget_set_sensitive(k.button, c.freq_lo <= x.rf_lo - x.lo && x.rf_hi - x.lo <= c.freq_hi);
+    // the TX meter's DRV / ALC bars and the TX monitor: transmit made here (HPSDR)
+    gtk_widget_set_visible(txscope->widget, std::strcmp(c.kind, "hpsdr") == 0);
     // knobs the radio has no use for (RF and PWR on a QMX) are hidden, caption and all
     for (GtkWidget *w : knob_rows["rf_gain"])
         gtk_widget_set_visible(w, c.has_rf_gain);
@@ -918,7 +964,7 @@ void Panel::apply_caps()
         const std::optional<Mode> m = mode_from(v["mode"].str());
         if (!m || !c.has_mode(*m))
             v["mode"] = "USB";
-        v["freq"] = std::clamp<int64_t>(v["freq"].integer(), c.freq_lo, c.freq_hi);
+        v["freq"] = clamp_freq(v["freq"].integer(), v["freq"].integer());
     }
     apply_all();
 }
@@ -957,11 +1003,12 @@ void Panel::apply_radio()
 {
     if (!radio)
         return;
-    const int64_t f = vfo()["freq"].integer();
+    // through a transverter the radio tunes the IF
+    const int64_t f = radio_freq(vfo()["freq"].integer());
     if (radio->rx_freq != f)
         levels_.clear();                   // another signal: S-meter calibration starts over
     radio->rx_freq = f;
-    radio->tx_freq = tx_freq();
+    radio->tx_freq = radio_freq(tx_freq());
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
     radio->drive = int(std::lround(cfg["power"].num() * 2.55));
@@ -974,6 +1021,7 @@ void Panel::apply_radio()
 /// Push the whole state to DSP, radio and every readout.
 void Panel::apply_all()
 {
+    follow_band_gain();
     const Mode mode = vfo_mode();
     const auto [lo, hi] = passband();
     const std::tuple<Mode, double, double> dsp_key{mode, lo, hi};
@@ -1064,7 +1112,12 @@ void Panel::apply_all()
     const char *edited = passband_edited(mode, fi) ? "*" : "";
     set_label(b_fil, fmt("FIL%d%s %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
     set_label(b_agc, agc == "OFF" ? "AGC OFF" : "AGC-" + agc.substr(0, 1));
-    set_label(b_gain, fmt("RF %+d dB", int(cfg["rf_gain"].integer())));
+    const int rf = int(cfg["rf_gain"].integer());
+    set_label(b_gain, rf < 0 ? fmt("ATT %d dB", -rf) : fmt("RF %+d dB", rf));
+    const std::optional<Xvtr> xv = xvtr_at(f);
+    gtk_widget_set_visible(b_xvtr, xv.has_value());
+    if (xv)
+        set_label(b_xvtr, fmt("XVTR %s  IF %s", xv->name.c_str(), fmt_freq(f - xv->lo).c_str()));
     set_label(k_fil.value, fmt("FIL%d%s  %s", fi + 1, edited, fmt_width(lo, hi).c_str()));
     const bool pk = cfg["peak"].boolean(true);
     const int avg = int(std::clamp<int64_t>(cfg["avg"].integer(1), 0, 2));
@@ -1082,17 +1135,18 @@ void Panel::apply_all()
     set_label(k_span.value, fmt("%d kHz", rate() / 1000));
     for (auto &[m, k] : mode_keys)
         set_class(k.button, "on", m == mode);
-    const char *band = band_of(double(f));
+    const std::string band = band_name(f);
     for (auto &[name, k] : band_keys)
-        set_class(k.button, "on", band && name == band);
+        set_class(k.button, "on", name == band);
+    for (auto &[name, k] : xvtr_keys)
+        set_class(k.button, "on", name == band);
 }
 
 // ---- operating controls ----------------------------------------------------------------
 
 void Panel::set_freq(double hz)
 {
-    const Caps c = caps();
-    vfo()["freq"] = std::clamp<int64_t>(std::llround(hz), c.freq_lo, c.freq_hi);
+    vfo()["freq"] = clamp_freq(std::llround(hz), vfo()["freq"].integer());
     apply_all();
 }
 
@@ -1121,13 +1175,13 @@ void Panel::on_scope_tune(double f, bool snap)
 
 void Panel::select_band(const std::string &name)
 {
-    const char *cur = band_of(double(vfo()["freq"].integer()));
-    if (cur) {
+    const std::string cur = band_name(vfo()["freq"].integer());
+    if (!cur.empty()) {
         const Json now = vfo();
         cfg["bands"][cur] = now;
     }
     const Json saved = cfg["bands"].get(name);
-    if (saved.is_object() && saved.get("freq").is_number() && !(cur && name == cur)) {
+    if (saved.is_object() && saved.get("freq").is_number() && name != cur) {
         vfo()["freq"] = saved.get("freq").integer();
         vfo()["mode"] = saved.get("mode").str("USB");
     } else {
@@ -1135,6 +1189,11 @@ void Panel::select_band(const std::string &name)
             if (name == b.name) {
                 vfo()["freq"] = b.freq;
                 vfo()["mode"] = mode_name(b.mode);
+            }
+        for (const Xvtr &x : transverters())   // 200 kHz up, the usual SSB calling spot
+            if (name == x.name) {
+                vfo()["freq"] = x.rf_lo + std::min<int64_t>(200'000, (x.rf_hi - x.rf_lo) / 2);
+                vfo()["mode"] = "USB";
             }
     }
     apply_caps();                          // a saved entry may not suit this radio
@@ -1338,8 +1397,7 @@ void Panel::toggle_split()
 
 void Panel::set_other_freq(double hz)
 {
-    const Caps c = caps();
-    other_vfo()["freq"] = std::clamp<int64_t>(std::llround(hz), c.freq_lo, c.freq_hi);
+    other_vfo()["freq"] = clamp_freq(std::llround(hz), other_vfo()["freq"].integer());
     apply_all();
 }
 
@@ -1361,8 +1419,8 @@ void Panel::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
 {
     if (r != radio || tx_on || ext_tx)
         return;
-    if (f && r->rx_freq == *f)
-        vfo()["freq"] = *f;
+    if (f && r->rx_freq == *f)             // the radio's frequency is the IF through a transverter
+        vfo()["freq"] = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
     if (mode && r->caps.has_mode(*mode) && r->mode() == *mode)
         vfo()["mode"] = mode_name(*mode);
     apply_all();
@@ -1375,6 +1433,14 @@ void Panel::set_tx(bool on, bool tune)
         return;
     if (on == tx_on)
         return;
+    if (on) {
+        if (const std::optional<Xvtr> x = xvtr_at(tx_freq()); x && !x->tx) {
+            notice = "The " + x->name + " transverter is set to receive only";
+            notice_until = monotonic() + 4.0;
+            set_label(status_label, notice);
+            return;
+        }
+    }
     tx_on = on;
     if (on) {
         tx_since = monotonic();
@@ -2532,6 +2598,359 @@ void Panel::show_audio_settings()
     gtk_window_present(GTK_WINDOW(d.win));
 }
 
+// ---- TX meter: drive and ALC, and the transmitted spectrum ---------------------------------
+
+void Panel::show_tx_meter(const std::shared_ptr<Radio> &r)
+{
+    const bool visible = gtk_widget_get_visible(txscope->widget);
+    const std::optional<TxMonitor> m = tx_on ? r->tx_monitor(visible) : std::nullopt;
+    if (!m) {
+        meter->drive.reset();
+        drv_peak_ = alc_hold_ = 0.0;
+        if (txscope->live) {
+            txscope->live = false;
+            txscope->queue_draw();
+        }
+        return;
+    }
+    // DRV: the RF envelope out of the radio, of what full drive and a
+    // full-scale DAC would give; held peaks fall back at 0.5/s and 10 dB/s
+    const double drv = std::clamp(m->peak * m->drive, 0.0, 1.0);
+    drv_peak_ = std::max(drv, drv_peak_ - 0.5 * 0.033);
+    alc_hold_ = std::max(m->alc_db, alc_hold_ - 10.0 * 0.033);
+    Meter::Drive d{drv, drv_peak_, alc_hold_, std::nullopt};
+    if (!std::isnan(m->fwd_sensor))        // the radio's own sensors, if it has them
+        d.text = fmt("FWD %d%%  REF %d%%", int(std::lround(m->fwd_sensor * 100)),
+                     int(std::lround(m->rev_sensor * 100)));
+    meter->drive = d;
+    if (visible) {
+        txscope->live = true;
+        txscope->push(m->spectrum, m->rate);
+    }
+}
+
+// ---- spots: POTA and DX cluster ------------------------------------------------------------
+
+void Panel::start_spots()
+{
+    pota_feed->stop();
+    cluster_feed->stop();
+    pota_error.clear();
+    cluster_error.clear();
+    if (cfg["spots_pota"].boolean())
+        pota_feed->start_pota();
+    const std::string where = trim(cfg["spots_cluster"].str());
+    if (!where.empty()) {
+        std::string host;
+        int port = 0;
+        std::string call = trim(cfg["spots_call"].str());
+        if (call.empty())
+            call = trim(cfg["cw_call"].str());
+        if (!spots::parse_host_port(where, host, port))
+            cluster_error = "DX cluster: " + where + " is not host:port";
+        else if (call.empty())
+            cluster_error = "DX cluster: set your callsign (Spots…) to log in";
+        else
+            cluster_feed->start_cluster(host, port, call);
+    }
+    // what an earlier source left behind goes with it
+    spot_list.erase(std::remove_if(spot_list.begin(), spot_list.end(),
+                                   [this](const spots::Spot &sp) {
+                                       return sp.pota ? !pota_feed->running() : !cluster_feed->running();
+                                   }),
+                    spot_list.end());
+    show_spots();
+}
+
+void Panel::on_spots(std::vector<spots::Spot> fresh, bool replace)
+{
+    const int64_t now = g_get_real_time() / 1000000;
+    if (replace)                           // the POTA feed is the whole list of activations
+        spot_list.erase(std::remove_if(spot_list.begin(), spot_list.end(),
+                                       [](const spots::Spot &sp) { return sp.pota; }),
+                        spot_list.end());
+    const int64_t age = std::clamp<int64_t>(cfg["spots_age"].integer(15), 1, 240) * 60;
+    spots::merge(spot_list, fresh, now, age);
+    show_spots();
+}
+
+void Panel::show_spots()
+{
+    const int64_t now = g_get_real_time() / 1000000;
+    const int64_t age = std::clamp<int64_t>(cfg["spots_age"].integer(15), 1, 240) * 60;
+    spots::merge(spot_list, {}, now, age);         // expire old cluster spots
+    scope->spots.clear();
+    for (const spots::Spot &sp : spot_list)
+        scope->spots.push_back({sp.freq, sp.call, spots::describe(sp, now), sp.pota});
+    scope->queue_draw();
+}
+
+void Panel::tune_spot(size_t n)
+{
+    if (n >= spot_list.size())
+        return;
+    const spots::Spot sp = spot_list[n];
+    if (sp.mode && caps().has_mode(*sp.mode))
+        vfo()["mode"] = mode_name(*sp.mode);
+    set_freq(sp.freq);
+    notice = sp.call + (sp.ref.empty() ? "" : "  " + sp.ref) + (sp.text.empty() ? "" : "  " + sp.text);
+    notice_until = monotonic() + 6.0;
+    set_label(status_label, notice);
+}
+
+void Panel::show_spots_settings()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    Dialog d(this, "Spots");
+    GtkWidget *pota = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(pota), cfg["spots_pota"].boolean());
+    d.add("POTA activators", pota,
+          "Every minute from api.pota.app: parks on the air, as green flags on the scope.");
+    GtkWidget *cluster = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(cluster), cfg["spots_cluster"].str().c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(cluster), "host:port, e.g. dxc.nc7j.com:7373");
+    d.add("DX cluster", cluster, "A telnet DX cluster; empty: none. Spots show as amber flags.");
+    GtkWidget *call = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(call), cfg["spots_call"].str().c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(call),
+                                   cfg["cw_call"].str().empty() ? "N0CALL" : cfg["cw_call"].str().c_str());
+    d.add("Callsign", call, "To log in to the cluster; empty: the CW memories' callsign.");
+    GtkWidget *age = gtk_spin_button_new_with_range(1, 240, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(age), double(cfg["spots_age"].integer(15)));
+    GtkWidget *err = d.add("Forget after (min)", age,
+                           "Cluster spots older than this are dropped. Click a flag to tune to it.");
+    GtkWidget *win = d.win;
+    d.button("Cancel", false, [win] { gtk_window_destroy(GTK_WINDOW(win)); });
+    d.button("Save", true, [this, win, pota, cluster, call, age, err] {
+        const std::string where = trim(gtk_editable_get_text(GTK_EDITABLE(cluster)));
+        std::string host;
+        int port = 0;
+        if (!where.empty() && !spots::parse_host_port(where, host, port)) {
+            set_label(err, "The DX cluster must be host:port (the port is a number).");
+            gtk_widget_add_css_class(err, "error");
+            return;
+        }
+        cfg["spots_pota"] = bool(gtk_switch_get_active(GTK_SWITCH(pota)));
+        cfg["spots_cluster"] = where;
+        cfg["spots_call"] = trim(gtk_editable_get_text(GTK_EDITABLE(call)));
+        cfg["spots_age"] = int(gtk_spin_button_get_value(GTK_SPIN_BUTTON(age)));
+        save_config();
+        gtk_window_destroy(GTK_WINDOW(win));
+        start_spots();
+    });
+    gtk_window_present(GTK_WINDOW(d.win));
+}
+
+// ---- transverters and per-band RF gain ----------------------------------------------------
+
+std::vector<Xvtr> Panel::transverters()
+{
+    std::vector<Xvtr> out;
+    const Json &list = cfg.get("xvtr");
+    for (size_t i = 0; i < list.size() && out.size() < size_t(MAX_XVTRS); ++i) {
+        const Json &e = list.at(i);
+        Xvtr x;
+        x.name = trim(e.get("name").str());
+        x.rf_lo = e.get("rf_lo").integer();
+        x.rf_hi = e.get("rf_hi").integer();
+        x.lo = e.get("lo").integer();
+        x.tx = e.get("tx").boolean(true);
+        if (!x.name.empty() && x.rf_hi > x.rf_lo && x.lo > 0 && x.lo < x.rf_lo)
+            out.push_back(x);
+    }
+    return out;
+}
+
+std::optional<Xvtr> Panel::xvtr_at(int64_t f)
+{
+    for (const Xvtr &x : transverters())
+        if (x.has(f))
+            return x;
+    return std::nullopt;
+}
+
+int64_t Panel::clamp_freq(int64_t f, std::optional<int64_t> from)
+{
+    if (xvtr_at(f))
+        return f;
+    const Caps c = caps();
+    if (c.freq_lo <= f && f <= c.freq_hi)
+        return f;
+    if (from)                              // tuning off the end of a transverter's band
+        if (const std::optional<Xvtr> x = xvtr_at(*from))
+            return std::clamp(f, x->rf_lo, x->rf_hi);
+    return std::clamp<int64_t>(f, c.freq_lo, c.freq_hi);
+}
+
+std::string Panel::band_name(int64_t f)
+{
+    if (const std::optional<Xvtr> x = xvtr_at(f))
+        return x->name;
+    const char *b = band_of(double(f));
+    return b ? b : "";
+}
+
+std::string Panel::set_transverters(const std::vector<Xvtr> &list)
+{
+    const Caps c = caps();
+    std::vector<std::string> names;
+    for (const Xvtr &x : list) {
+        const std::string n = x.name.empty() ? "a transverter" : x.name;
+        if (x.name.empty())
+            return "Every transverter needs a name (its band key).";
+        for (const Band &b : BANDS)
+            if (x.name == b.name)
+                return x.name + " is already an HF band key; call it e.g. " + x.name + "m.";
+        if (std::find(names.begin(), names.end(), x.name) != names.end())
+            return "Two transverters are called " + x.name + ".";
+        names.push_back(x.name);
+        if (x.rf_hi <= x.rf_lo)
+            return n + ": the band's top must be above its bottom.";
+        if (x.lo <= 0 || x.lo >= x.rf_lo)
+            return n + ": the LO must be below the band (RF = IF + LO).";
+        if (x.rf_lo - x.lo < c.freq_lo || x.rf_hi - x.lo > c.freq_hi)
+            return n + fmt(": its IF, %s to %s, is outside what the radio tunes (%s to %s).",
+                           fmt_freq(x.rf_lo - x.lo).c_str(), fmt_freq(x.rf_hi - x.lo).c_str(),
+                           fmt_freq(c.freq_lo).c_str(), fmt_freq(c.freq_hi).c_str());
+        if (x.rf_lo <= c.freq_hi)
+            return n + ": the band overlaps what the radio tunes directly.";
+        for (const Xvtr &o : list)
+            if (&o != &x && o.rf_lo <= x.rf_hi && x.rf_lo <= o.rf_hi)
+                return x.name + " and " + o.name + " overlap.";
+    }
+    Json::Array arr;
+    for (const Xvtr &x : list) {
+        Json e{Json::Object()};
+        e["name"] = x.name;
+        e["rf_lo"] = x.rf_lo;
+        e["rf_hi"] = x.rf_hi;
+        e["lo"] = x.lo;
+        e["tx"] = x.tx;
+        arr.push_back(e);
+    }
+    cfg["xvtr"] = Json(arr);
+    save_config();
+    apply_transverters();
+    apply_caps();
+    return "";
+}
+
+void Panel::apply_transverters()
+{
+    for (auto &[name, k] : xvtr_keys)
+        gtk_box_remove(GTK_BOX(band_row_), k.button);
+    xvtr_keys.clear();
+    std::vector<PlanSegment> plan = band_plan();
+    for (const Xvtr &x : transverters()) {
+        const std::string name = x.name;
+        xvtr_keys.emplace_back(name, key(name, [this, name] { select_band(name); }, nullptr, {"xvtr"}));
+        gtk_box_append(GTK_BOX(band_row_), xvtr_keys.back().second.button);
+        plan.push_back({double(x.rf_lo), double(x.rf_hi), PlanSegment::BAND});
+    }
+    scope->band_plan = plan;
+}
+
+/// Each band keeps its own RF gain (preamp / attenuation): moving to another
+/// band stores the gain of the one left and brings back the new one's.
+void Panel::follow_band_gain()
+{
+    const std::string band = band_name(vfo()["freq"].integer());
+    if (band == gain_band_)
+        return;
+    if (!gain_band_.empty())
+        cfg["band_rf"][gain_band_] = int(cfg["rf_gain"].integer());
+    gain_band_ = band;
+    const Json &saved = cfg["band_rf"].get(band);
+    if (band.empty() || !saved.is_number())
+        return;
+    const int g = int(std::clamp<int64_t>(saved.integer(), -12, 48));
+    cfg["rf_gain"] = g;
+    syncing_gain_ = true;
+    gtk_range_set_value(GTK_RANGE(sliders["rf_gain"]), g);
+    syncing_gain_ = false;
+}
+
+void Panel::show_transverters()
+{
+    if (settings_win) {
+        gtk_window_present(GTK_WINDOW(settings_win));
+        return;
+    }
+    Dialog d(this, "Transverters");
+    struct Line {
+        GtkWidget *name, *lo, *hi, *osc, *tx;
+    };
+    auto lines = std::make_shared<std::vector<Line>>();
+    GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    for (const auto &[text, width] : std::initializer_list<std::pair<const char *, int>>{
+             {"Key", 70}, {"Band from, MHz", 120}, {"to, MHz", 120}, {"LO, MHz", 120}, {"TX", 50}}) {
+        GtkWidget *l = new_label(text, "setcap", 0.0f);
+        gtk_widget_set_size_request(l, width, -1);
+        gtk_box_append(GTK_BOX(head), l);
+    }
+    d.add("", head, nullptr);
+    const std::vector<Xvtr> now = transverters();
+    auto mhz = [](double v) {
+        GtkWidget *sp = gtk_spin_button_new_with_range(0, 99999, 0.001);
+        gtk_spin_button_set_digits(GTK_SPIN_BUTTON(sp), 3);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(sp), v);
+        gtk_widget_set_size_request(sp, 120, -1);
+        return sp;
+    };
+    for (int i = 0; i < MAX_XVTRS; ++i) {
+        const Xvtr x = size_t(i) < now.size() ? now[size_t(i)] : Xvtr{};
+        Line l{gtk_entry_new(), mhz(x.rf_lo / 1e6), mhz(x.rf_hi / 1e6), mhz(x.lo / 1e6), gtk_switch_new()};
+        gtk_editable_set_text(GTK_EDITABLE(l.name), x.name.c_str());
+        gtk_editable_set_width_chars(GTK_EDITABLE(l.name), 5);
+        gtk_entry_set_max_length(GTK_ENTRY(l.name), 6);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(l.name), i == 0 ? "2m" : "");
+        gtk_widget_set_size_request(l.name, 70, -1);
+        gtk_switch_set_active(GTK_SWITCH(l.tx), x.tx);
+        gtk_widget_set_valign(l.tx, GTK_ALIGN_CENTER);
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        for (GtkWidget *w : {l.name, l.lo, l.hi, l.osc, l.tx})
+            gtk_box_append(GTK_BOX(box), w);
+        lines->push_back(l);
+        d.add(fmt("%d", i + 1).c_str(), box, nullptr);
+    }
+    GtkWidget *err = new_label("A 2 m transverter with a 116 MHz LO: 144 to 148 MHz, LO 116, and the "
+                               "radio tunes 28 to 32 MHz. The readout, scope, spots and rigctld show "
+                               "the real frequency. Clear a key's name to remove it.",
+                               "hint", 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(err), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(err), 60);
+    gtk_box_insert_child_after(GTK_BOX(d.box), err, d.grid);
+    GtkWidget *win = d.win;
+    d.button("Cancel", false, [win] { gtk_window_destroy(GTK_WINDOW(win)); });
+    d.button("Save", true, [this, win, lines, err] {
+        std::vector<Xvtr> list;
+        auto hz = [](GtkWidget *sp) {
+            return int64_t(std::llround(gtk_spin_button_get_value(GTK_SPIN_BUTTON(sp)) * 1e6));
+        };
+        for (const Line &l : *lines) {
+            Xvtr x;
+            x.name = trim(gtk_editable_get_text(GTK_EDITABLE(l.name)));
+            if (x.name.empty())
+                continue;
+            x.rf_lo = hz(l.lo);
+            x.rf_hi = hz(l.hi);
+            x.lo = hz(l.osc);
+            x.tx = gtk_switch_get_active(GTK_SWITCH(l.tx));
+            list.push_back(x);
+        }
+        if (const std::string why = set_transverters(list); !why.empty()) {
+            set_label(err, why);
+            gtk_widget_add_css_class(err, "error");
+            return;
+        }
+        gtk_window_destroy(GTK_WINDOW(win));
+    });
+    gtk_window_present(GTK_WINDOW(d.win));
+}
+
 // ---- streaming -------------------------------------------------------------------------
 
 void Panel::on_iq(int rate_, std::vector<cfloat> &&iq)      // radio's thread
@@ -2622,6 +3041,7 @@ bool Panel::tick()
         levels_.push_back(rx.level_dbfs);
         if (levels_.size() > 30)
             levels_.pop_front();
+        show_tx_meter(r);
         if (r->caps.max_power > 0) {       // the radio measures its own output
             const double fwd = r->fwd_power, swr = r->swr;
             const double w = std::isnan(fwd) ? 0.0 : fwd;
@@ -2640,6 +3060,8 @@ bool Panel::tick()
     }
     if (tx_on && monotonic() - tx_since > TX_TIMEOUT)
         set_tx(false);
+    if (ticks_ % 300 == 0 && !spot_list.empty())
+        show_spots();                      // ages move on; old cluster spots go
     if (ticks_ % 8 == 0) {
         GDateTime *now = g_date_time_new_now_utc();
         char *text = g_date_time_format(now, "%H:%M:%S UTC");
@@ -2656,7 +3078,9 @@ bool Panel::tick()
             status = (i.name.empty() ? "Radio" : i.name) + "  ·  "
                      + (sim ? "simulated band" : r->label()) + (fw.empty() ? "" : "  ·  fw " + fw)
                      + (paddle_error.empty() ? "" : "  ·  " + paddle_error)
-                     + (cw_error.empty() ? "" : "  ·  " + cw_error);
+                     + (cw_error.empty() ? "" : "  ·  " + cw_error)
+                     + (pota_error.empty() ? "" : "  ·  " + pota_error)
+                     + (cluster_error.empty() ? "" : "  ·  " + cluster_error);
         } else if (r && monotonic() - conn_t_ > 2.0) {
             const std::string err = r->error();
             status = !err.empty() ? err : "No response from " + r->label() + " — retrying";
@@ -2666,7 +3090,7 @@ bool Panel::tick()
             std::fprintf(stderr, "%s\n", paddle_error.c_str());
             paddle.reset();
         }
-        set_label(status_label, status);
+        set_label(status_label, monotonic() < notice_until ? notice : status);
     }
     return true;
 }
@@ -2677,6 +3101,8 @@ void Panel::on_close()
         return;
     closed_ = true;
     rigctld->stop();
+    pota_feed->stop();
+    cluster_feed->stop();
     paddle.reset();                        // its thread calls on_paddle()
     if (settings_win)
         gtk_window_destroy(GTK_WINDOW(settings_win));

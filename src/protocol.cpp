@@ -241,6 +241,8 @@ void HpsdrRadio::tx_clear()
 {
     std::lock_guard<std::mutex> g(txlock_);
     tx_.clear();
+    txdsp_.peak = 0.0;
+    txdsp_.alc_db = 0.0;
 }
 
 // ---- wire format ---------------------------------------------------------------
@@ -272,12 +274,46 @@ void HpsdrRadio::cc(uint8_t *out)
     }
 }
 
+std::optional<TxMonitor> HpsdrRadio::tx_monitor(bool with_spectrum) const
+{
+    TxMonitor m;
+    m.peak = txdsp_.peak;
+    m.alc_db = txdsp_.alc_db;
+    m.drive = drive.load() / 255.0;
+    // a board without sensors reports zeros: only believe them once one moves
+    const int f = fwd_adc, r = rev_adc;
+    if (f > 0 || r > 0) {
+        m.fwd_sensor = std::max(0, f) / 4095.0;
+        m.rev_sensor = std::max(0, r) / 4095.0;
+    }
+    if (with_spectrum)
+        m.spectrum = txdsp_.spectrum();
+    m.rate = dsp::FS;
+    return m;
+}
+
+void HpsdrRadio::read_cc(const uint8_t *c)
+{
+    const int addr = c[0] >> 3;
+    auto be16 = [](const uint8_t *p) { return (int(p[0]) << 8) | p[1]; };
+    if (addr == 0) {
+        adc_overflow = c[1] & 1;
+    } else if (addr == 1) {
+        exciter_adc = be16(c + 1) & 0xFFF;
+        fwd_adc = be16(c + 3) & 0xFFF;
+    } else if (addr == 2) {
+        rev_adc = be16(c + 1) & 0xFFF;
+    }
+}
+
 bool HpsdrRadio::tx_payload(uint8_t *out)
 {
     if (!mox)
         return false;
     if (tx_carrier) {
         std::memcpy(out, carrier_.data(), FRAME);
+        static const std::vector<cfloat> carrier(FRAME / 8, cfloat(29491 / 32767.0f, 0.0f));
+        txdsp_.monitor(carrier.data(), carrier.size());
         return true;
     }
     std::lock_guard<std::mutex> g(txlock_);
@@ -374,8 +410,7 @@ void HpsdrRadio::run()
         for (size_t off : {size_t(8), size_t(520)}) {
             if (std::memcmp(d + off, SYNC, 3) != 0)
                 continue;
-            if ((d[off + 3] >> 3) == 0)
-                adc_overflow = d[off + 4] & 1;
+            read_cc(d + off + 3);
             raw.insert(raw.end(), d + off + 8, d + off + 512);
             ++chunks;
         }

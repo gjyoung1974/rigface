@@ -224,10 +224,28 @@ const std::vector<Step> STEPS = {
          check("TUNE carrier on scope", p.radio->mox && at >= 511 && at <= 513 && db[at] > -26 && db[at] < -17);
          check("TX indication",
                std::string(gtk_label_get_label(GTK_LABEL(p.b_trx))) == "TX" && p.muted);
+         // PWR 25 %: drive 64 / 255 of a carrier at 0.9 of full scale
+         const std::optional<Meter::Drive> d = p.meter->drive;
+         if (d)
+             std::printf("     DRV %.3f (held %.3f), ALC %.1f dB, %s\n", d->drv, d->drv_peak, d->alc_db,
+                         d->text.value_or("no sensors").c_str());
+         check("TX meter: DRV and ALC bars for a carrier",
+               d && std::fabs(d->drv - 0.9 * 64 / 255) < 0.01 && d->alc_db == 0.0);
+         check("TX meter: the radio's power sensors read", d && d->text && d->text->rfind("FWD 5%", 0) == 0);
+         check("TX monitor: the carrier in the middle", [&] {
+             if (!p.txscope->live || !p.txscope->db || !gtk_widget_get_visible(p.txscope->widget))
+                 return false;
+             const std::vector<double> &t = *p.txscope->db;
+             const size_t mid = TxScope::COLS / 2;
+             const double centre = std::max(t[mid - 1], t[mid]);
+             std::printf("     TX monitor: %.1f dBFS at the carrier, %.1f dBFS 3 kHz off\n", centre, t[mid + 60]);
+             return centre > -3 && t[mid + 60] < centre - 40;
+         }());
          key(p, "Escape");
      }},
     {500, [](Panel &p) {
          check("back to receive", !p.radio->mox && !p.tx_on && !p.muted);
+         check("TX meter: S-meter again", !p.meter->drive && !p.txscope->live);
          // split: listen on 14.200, transmit 20 kHz up on the other VFO
          p.set_other_freq(14'220'000);
          p.toggle_split();
@@ -307,6 +325,77 @@ const std::vector<Step> STEPS = {
          p.cycle_apf();
          p.cycle_apf();
          check("APF off", p.rx.apf == 0 && !gtk_widget_get_visible(p.b_apf));
+         p.set_mode(Mode::USB);
+
+         // each band keeps its own RF gain
+         GtkRange *rf = GTK_RANGE(p.sliders["rf_gain"]);
+         p.select_band("20");
+         gtk_range_set_value(rf, 10);
+         p.select_band("40");
+         gtk_range_set_value(rf, -6);
+         check("per-band RF gain: 40 m set on its own",
+               p.cfg["rf_gain"].integer() == -6 && p.radio->rf_gain == -6 && label(p.b_gain) == "ATT 6 dB");
+         p.select_band("20");
+         check("per-band RF gain: 20 m's comes back", p.cfg["rf_gain"].integer() == 10 && p.radio->rf_gain == 10
+                                                          && gtk_range_get_value(rf) == 10);
+         p.set_freq(7'150'000);
+         check("per-band RF gain: any way onto the band", p.radio->rf_gain == -6);
+         p.select_band("20");
+
+         // transverters: the radio tunes the IF, everything else shows RF
+         check("transverter with its IF out of reach refused",
+               !p.set_transverters({Xvtr{"2m", 144'000'000, 148'000'000, 100'000'000, true}}).empty());
+         check("transverter named like an HF band refused",
+               !p.set_transverters({Xvtr{"6", 50'000'000, 54'000'000, 22'000'000, true}}).empty());
+         check("transverters stored",
+               p.set_transverters({Xvtr{"2m", 144'000'000, 148'000'000, 116'000'000, true},
+                                   Xvtr{"70cm", 432'000'000, 434'000'000, 404'000'000, false}})
+                   .empty() && p.xvtr_keys.size() == 2);
+         p.select_band("2m");
+         check("2 m through the transverter: radio on the IF",
+               vfo_freq(p) == 144'200'000 && p.radio->rx_freq == 28'200'000 && p.radio->tx_freq == 28'200'000);
+         check("2 m: readout, scope and badge show RF",
+               p.freq->freq == 144'200'000 && p.scope->center == 144'200'000 - p.scope->mark
+                   && gtk_widget_get_visible(p.b_xvtr) && fmt_freq(144'200'000) == "144.200.000"
+                   && gtk_widget_has_css_class(p.xvtr_keys[0].second.button, "on"));
+         p.set_freq(150'000'000);
+         check("tuning stops at the transverter's band edge", vfo_freq(p) == 148'000'000);
+         p.select_band("70cm");
+         p.set_tx(true, true);
+         check("a receive-only transverter does not transmit", !p.tx_on && !p.radio->mox
+                                                                     && p.radio->rx_freq == 28'200'000);
+         p.select_band("20");
+         check("back on HF: no transverter", vfo_freq(p) < 30'000'000 && p.radio->rx_freq == vfo_freq(p)
+                                                 && !gtk_widget_get_visible(p.b_xvtr));
+
+         // spots: flags on the scope; a click tunes, in the spot's mode
+         spots::Spot cw;
+         cw.call = "JA1ABC";
+         cw.freq = 14'030'000;
+         cw.mode = Mode::CW;
+         cw.time = g_get_real_time() / 1000000;
+         spots::Spot park = cw;
+         park.call = "K4SWL";
+         park.freq = 14'074'000;
+         park.mode = Mode::DIGI;
+         park.ref = "US-1234";
+         park.pota = true;
+         p.on_spots({park}, true);
+         p.on_spots({cw}, false);
+         check("spots on the scope", p.scope->spots.size() == 2 && p.spot_list.size() == 2);
+         const size_t ja = p.spot_list[0].call == "JA1ABC" ? 0 : 1;
+         p.scope->on_spot(ja);
+         check("a spot clicked tunes to it, in its mode", vfo_freq(p) == 14'030'000 && p.vfo_mode() == Mode::CW);
+     }},
+    {300, [](Panel &p) {
+         const int w = gtk_widget_get_width(p.scope->widget);
+         const double x = (14'030'000.0 - double(p.scope->center)) / p.scope->rate * w + w / 2.0;
+         const std::optional<size_t> hit = p.scope->spot_at(x + 4, Scope::HANDLE_H + 8);
+         check("the spot's flag is where it is drawn", hit && p.spot_list[*hit].call == "JA1ABC");
+         p.on_spots({}, true);              // the POTA feed no longer lists the park
+         check("POTA spots go with the feed's list", p.spot_list.size() == 1 && p.spot_list[0].call == "JA1ABC");
+         p.on_spots({}, true);
+         p.spot_list.clear();
          p.set_mode(Mode::USB);
          p.start_demo("qmx");
      }},

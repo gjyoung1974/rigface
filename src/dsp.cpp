@@ -704,7 +704,57 @@ std::vector<float> Receiver::run_agc(std::vector<float> a)
 
 // ---- transmitter -----------------------------------------------------------
 
-Transmitter::Transmitter() : taps_(bandpass(300, 2700)), tail_(CH_TAPS - 1) {}
+Transmitter::Transmitter() : taps_(bandpass(300, 2700)), tail_(CH_TAPS - 1), ring_(NFFT) {}
+
+void Transmitter::record(const cfloat *iq, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        ring_[ring_pos_] = iq[i];
+        ring_pos_ = (ring_pos_ + 1) % ring_.size();
+    }
+}
+
+void Transmitter::monitor(const cfloat *iq, size_t n)
+{
+    double p = 0.0;
+    for (size_t i = 0; i < n; ++i)
+        p = std::max(p, double(std::abs(iq[i])));
+    std::lock_guard<std::mutex> g(lock_);
+    record(iq, n);
+    peak = p;
+    alc_db = 0.0;
+}
+
+std::vector<float> Transmitter::spectrum() const
+{
+    static const Fft plan(NFFT);
+    static const std::vector<float> win = [] {
+        std::vector<float> w(NFFT);
+        for (int n = 0; n < NFFT; ++n)
+            w[n] = static_cast<float>(0.5 - 0.5 * std::cos(TWO_PI * n / (NFFT - 1)));
+        return w;
+    }();
+    static const double wsum2 = [] {
+        double s = 0.0;
+        for (float v : win)
+            s += v;
+        return s * s;
+    }();
+    std::vector<cfloat> x(NFFT);
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        for (int i = 0; i < NFFT; ++i)     // oldest first
+            x[i] = ring_[(ring_pos_ + size_t(i)) % ring_.size()] * win[i];
+    }
+    plan.forward(x.data());
+    std::vector<float> p(NFFT);
+    for (int i = 0; i < NFFT; ++i) {
+        const cfloat &v = x[(i + NFFT / 2) % NFFT];
+        p[i] = static_cast<float>((double(v.real()) * v.real() + double(v.imag()) * v.imag())
+                                  / wsum2);
+    }
+    return p;
+}
 
 void Transmitter::set_mode(Mode mode)
 {
@@ -741,16 +791,17 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
     std::vector<cfloat> y = fir_valid(*taps_, x);
     const bool ssb = mode == Mode::LSB || is_usb(mode);
 
-    // ALC: never exceed 0.9 of full scale
-    double peak = 0.0;
+    // ALC: never exceed CEILING of full scale
+    double in_peak = 0.0;
     for (cfloat &v : y) {
         if (ssb)
             v *= 2.0f;
-        peak = std::max(peak, double(std::hypot(v.real(), v.imag())));
+        in_peak = std::max(in_peak, double(std::hypot(v.real(), v.imag())));
     }
-    env_ = std::max({peak, env_ * 0.97, 1e-6});
+    env_ = std::max({in_peak, env_ * 0.97, 1e-6});
     // data modes: the program's audio level as it is, only kept below clipping
-    const double gain = std::min(mode == Mode::DIGI ? 1.0 : double(mic_gain), 0.9 / env_);
+    const double want = mode == Mode::DIGI ? 1.0 : double(mic_gain);
+    const double gain = std::min(want, CEILING / env_);
 
     std::vector<uint8_t> out(8 * y.size(), 0);
     auto put = [&out](size_t i, int col, double v) {
@@ -775,6 +826,23 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
     }
     if (mode == Mode::FM && !y.empty())
         phase_ = pymod(phase_, TWO_PI);
+
+    // what was sent, as the DAC sees it, for the TX meter and monitor
+    std::vector<cfloat> sent(y.size());
+    double out_peak = 0.0;
+    for (size_t i = 0; i < y.size(); ++i) {
+        const auto s16 = [&](int col) {
+            return double(int16_t((out[8 * i + 2 * col] << 8) | out[8 * i + 2 * col + 1])) / 32767.0;
+        };
+        sent[i] = cfloat(float(s16(2)), float(s16(3)));
+        out_peak = std::max(out_peak, double(std::abs(sent[i])));
+    }
+    record(sent.data(), sent.size());
+    if (!y.empty()) {
+        peak = out_peak;
+        // AM and FM have their own fixed levels; the ALC acts on the voice before them
+        alc_db = gain < want ? 20.0 * std::log10(want / gain) : 0.0;
+    }
     return out;
 }
 
