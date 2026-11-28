@@ -3,7 +3,7 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make test       the rigctld protocol and DSP tests; no display or packages needed
+#   make test       the rigctld, DSP, keyer and QMX CAT tests; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
 #   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
@@ -88,10 +88,15 @@ $(BUILD)/test_dsp: tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/ra
 $(BUILD)/test_keyer: tests/test_keyer.cpp src/keyer.cpp src/radio.cpp src/keyer.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_keyer.cpp src/keyer.cpp src/radio.cpp -pthread
 
-test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer
+# QMX CAT replies, CW text and menu discovery alone.
+$(BUILD)/test_qmx: tests/test_qmx.cpp src/qmx_cat.cpp src/qmx_cat.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_qmx.cpp src/qmx_cat.cpp
+
+test: $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx
 	$(BUILD)/test_rigctl
 	$(BUILD)/test_dsp
 	$(BUILD)/test_keyer
+	$(BUILD)/test_qmx
 
 check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui
