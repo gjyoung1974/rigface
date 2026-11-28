@@ -1,10 +1,11 @@
 # Build, test and package rigface.
 #
-#   build      every distribution x amd64/arm64: build, unit tests, the GUI
+#   build      every distribution x amd64/arm64 (not Ubuntu 26.04: its
+#              GStreamer 1.28.2 crashes in gst_device_monitor_stop): build, unit tests, the GUI
 #              smoke test under Xvfb, and a .deb for that distribution
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
-#              started on Ubuntu 26.04 with no GTK or GStreamer installed
+#              started on Ubuntu 26.10 with no GTK or GStreamer installed
 #   release    on a v* tag: every .deb and AppImage, and SHA256SUMS, as
 #              assets of a GitHub release
 #
@@ -45,7 +46,6 @@ jobs:
           - { image: "debian:bookworm", tag: debian12 }
           - { image: "debian:trixie", tag: debian13 }
           - { image: "ubuntu:24.04", tag: ubuntu24.04 }
-          - { image: "ubuntu:26.04", tag: ubuntu26.04 }
           - { image: "ubuntu:26.10", tag: ubuntu26.10 }
         arch:
           - { name: amd64, runner: ubuntu-24.04 }
@@ -195,7 +195,7 @@ jobs:
           if-no-files-found: error
 
   appimage-test:
-    name: AppImage ${{ matrix.arch }} on ubuntu26.04
+    name: AppImage ${{ matrix.arch }} on ubuntu26.10
     needs: appimage
     strategy:
       fail-fast: false
@@ -206,7 +206,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # A newer distribution than the AppImage was built on, with only what a
     # desktop provides (X, GL, fonts, sound libraries): no GTK, no GStreamer.
-    container: ubuntu:26.04
+    container: ubuntu:26.10
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:

@@ -240,7 +240,7 @@ test under Xvfb), and the packages are attached to the run; pushing a `v*`
 tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
 
 - `rigface_<version>_<distro>_<arch>.deb` for Debian 12 (also Raspberry Pi
-  OS 64-bit) and 13, and Ubuntu 24.04, 26.04 and 26.10, on amd64 and arm64;
+  OS 64-bit) and 13, and Ubuntu 24.04 and 26.10, on amd64 and arm64;
   and Debian 13 on riscv64. Install the one for your release with
   `sudo apt install ./rigface_*.deb`.
 - `rigface-<version>-<arch>.AppImage` for x86_64, aarch64 and riscv64, which
