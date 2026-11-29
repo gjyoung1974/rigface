@@ -159,9 +159,21 @@ computer, so other programs can read and set frequency and mode and key the
 transmitter with no rig driver of their own. In WSJT-X / JS8Call choose the
 radio **Hamlib NET rigctl**, network server `127.0.0.1:4532`, PTT method
 **CAT**; in fldigi, Hamlib with the same radio; GridTracker and CQRLog talk
-to rigctld directly. Then send that program's audio to the device chosen as
-the microphone above, and take its receive audio from the speaker device
-(a loopback such as a PipeWire null sink works for both).
+to rigctld directly.
+
+For the audio, on Linux with PipeWire, turn on **Devices for other programs**
+in **RADIO → Audio devices…** (`digi_audio` in the config file). While the
+panel runs there are then two more sound devices: choose **Rigface receive**
+(`rigface_receive`) as that program's input and **Rigface transmit**
+(`rigface_transmit`) as its output. The received audio goes there at a fixed
+level whatever the AF volume, and to the speaker as before; in DIGI the
+transmitter sends what the program plays in place of the microphone (so set
+WSJT-X's mode to **Data/Pkt**), while the voice modes still use the
+microphone. The devices are made with `pw-loopback`, which comes with
+PipeWire, and are gone when the panel closes; start the panel before the
+other program. Elsewhere (macOS), send that program's audio to the device
+chosen as the microphone above, and take its receive audio from the speaker
+device, by way of a loopback driver.
 
 Commands served: `f F m M t T v V s S i I x X`, `l STRENGTH`, `q` and the
 long forms (`\set_freq` …), extended (`+f`) replies, plus what Hamlib's NET

@@ -1304,9 +1304,12 @@ void Panel::show_audio_settings()
     }
     Dialog d(this, "Audio devices");
     // not the QMX's own card: see is_qmx_device()
+    // ... nor the panel's own devices for other programs (set_digi_audio())
     auto not_qmx = [](std::vector<AudioDevice> v) {
         std::erase_if(v, [](const AudioDevice &a) {
-            return is_qmx_device(a.name) || is_qmx_device(a.element);
+            return is_qmx_device(a.name) || is_qmx_device(a.element)
+                   || a.element.find("rigface_receive") != std::string::npos
+                   || a.element.find("rigface_transmit") != std::string::npos;
         });
         return v;
     };
@@ -1330,12 +1333,27 @@ void Panel::show_audio_settings()
     gtk_label_set_selectable(GTK_LABEL(cat), TRUE);
     d.add("Rig control", cat,
           "For WSJT-X, JS8Call, fldigi and loggers: frequency, mode and PTT.");
+    GtkWidget *digi = nullptr;
+    if (digi_audio_possible()) {
+        digi = gtk_switch_new();
+        gtk_switch_set_active(GTK_SWITCH(digi), cfg["digi_audio"].boolean());
+        const std::string hint =
+            "On: while the panel runs there are two more sound devices. In WSJT-X and "
+            "the like choose \"Rigface receive\" (rigface_receive) as the input and "
+            "\"Rigface transmit\" (rigface_transmit) as the output. DIGI then transmits "
+            "that program in place of the microphone; the speaker goes on playing."
+            + (digi_audio_error.empty() ? "" : "\nNot there now: " + digi_audio_error + ".");
+        d.add("Devices for other programs", digi, hint.c_str());
+    }
     GtkWidget *win_ = d.win;
     d.button("Cancel", false, [win_] { gtk_window_destroy(GTK_WINDOW(win_)); });
-    d.button("Save", true, [this, win_, in, out] {
+    d.button("Save", true, [this, win_, in, out, digi] {
         const std::string sink_ = out->get(), source = in->get();
+        const bool digi_on = digi && gtk_switch_get_active(GTK_SWITCH(digi));
         gtk_window_destroy(GTK_WINDOW(win_));
         apply_audio_settings(sink_, source);
+        if (digi)
+            set_digi_audio(digi_on);
     });
     gtk_window_present(GTK_WINDOW(d.win));
 }

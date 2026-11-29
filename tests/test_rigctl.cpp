@@ -128,6 +128,21 @@ int main()
     expect(s, "I 99999999999\n", "RPRT -1\n");
     expect(s, "X CW 0\n", "RPRT 0\n");
     expect(s, "x\n", "CW\n2400\n");
+    // Hamlib's NET rigctl (WSJT-X "Split Operation: Rig") selects the transmit VFO
+    // around the command: "V VFOB", "I ...", "V VFOA". The frequency is VFO B's,
+    // which is then the current one
+    {
+        const int64_t f0 = rig.f;
+        expect(s, "V VFOB\n", "RPRT 0\n");
+        expect(s, "s\n", "1\nVFOB\n");
+        expect(s, "I 14074000\n", "RPRT 0\n");
+        check("split frequency goes to the transmit VFO while it is selected",
+              rig.f == 14'074'000 && rig.tf == 14'025'500);
+        expect(s, "i\n", "14074000\n");
+        expect(s, "V VFOA\n", "RPRT 0\n");
+        expect(s, "i\n", "14025500\n");
+        rig.f = f0;
+    }
     expect(s, "S 0 VFOA\n", "RPRT 0\n");
     check("split off", !rig.sp);
     expect(s, "S 2 VFOB\n", "RPRT -1\n");

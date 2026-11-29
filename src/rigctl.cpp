@@ -249,6 +249,11 @@ std::string Session::command(const std::string &line)
         for (const std::string &a : args)
             missing |= a.empty();
 
+        // Hamlib sets the split frequency with the transmit VFO selected ("V VFOB",
+        // "I ...", "V VFOA"): the VFO it named for transmit is then the current one,
+        // not the other one
+        const bool tx_is_current = rig_.split() && tx_vfo_ == rig_.vfo();
+
         if (missing) {
             err = RIG_EINVAL;
         } else if (n == "get_freq") {
@@ -297,7 +302,7 @@ std::string Session::command(const std::string &line)
         } else if (n == "get_split_vfo") {
             const bool on = rig_.split();
             values.push_back(on ? "1" : "0");
-            values.push_back(vfo_name(on ? 1 - rig_.vfo() : rig_.vfo()));
+            values.push_back(vfo_name(!on ? rig_.vfo() : tx_vfo_ >= 0 ? tx_vfo_ : 1 - rig_.vfo()));
         } else if (n == "set_split_vfo") {
             // transmit is always on the other VFO; a client naming its receive
             // VFO for transmit with split on cannot be obliged
@@ -307,15 +312,19 @@ std::string Session::command(const std::string &line)
                 err = RIG_EINVAL;
             else if (on && tx == rig_.vfo() && args[1] != "currVFO" && args[1] != "VFO")
                 err = RIG_ENAVAIL;
-            else
+            else {
                 rig_.set_split(on != 0);
+                tx_vfo_ = on && tx != rig_.vfo() ? tx : -1;
+            }
         } else if (n == "get_split_freq") {
-            values.push_back(std::to_string(rig_.tx_freq()));
+            values.push_back(std::to_string(tx_is_current ? rig_.freq() : rig_.tx_freq()));
         } else if (n == "set_split_freq") {
             long long hz;
             const rigface::Caps c = rig_.caps();
             if (!parse_int(args[0], hz) || hz < c.freq_lo || hz > c.freq_hi)
                 err = RIG_EINVAL;
+            else if (tx_is_current)
+                rig_.set_freq(hz);
             else
                 rig_.set_tx_freq(hz);
         } else if (n == "get_level") {

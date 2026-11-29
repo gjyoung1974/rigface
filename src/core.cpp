@@ -28,6 +28,11 @@
 #include <mach-o/dyld.h>
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/prctl.h>
+#define RIGFACE_LOOPBACK 1                 // digi_audio: devices made with pw-loopback
+#endif
+
 #include "protocol.h"
 #ifdef RIGFACE_SIM_THREAD
 #include "sim.h"
@@ -129,7 +134,7 @@ const char *const DEFAULTS = R"({
  "vfo": [{"freq": 7100000, "mode": "LSB"}, {"freq": 14200000, "mode": "USB"}],
  "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
- "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
+ "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "", "digi_audio": false,
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
@@ -488,6 +493,7 @@ PanelCore::PanelCore(const Args &args_, Post post) : args(args_), cfg(load_confi
     if (args.rate)
         cfg["rate"] = args.rate;
     open_audio();
+    start_digi_audio();
     dsp_thread_ = std::thread(&PanelCore::dsp_loop, this);
 }
 
@@ -1047,8 +1053,10 @@ void PanelCore::set_tx(bool on, bool tune)
         r->tx_carrier = carrier;
         r->mox = true;
         if (!carrier) {
+            // DIGI transmits what a program plays into "Rigface transmit"
+            MicIn *in = digi_mic_ && vfo_mode() == Mode::DIGI ? digi_mic_.get() : mic.get();
             try {
-                mic->start();
+                in->start();
             } catch (const AudioError &e) {
                 std::fprintf(stderr, "microphone unavailable: %s\n", e.what());
             }
@@ -1056,6 +1064,8 @@ void PanelCore::set_tx(bool on, bool tune)
         tune_key_ = tune;
     } else {
         mic->stop();
+        if (digi_mic_)
+            digi_mic_->stop();
         if (r) {
             r->mox = false;
             r->tx_carrier = false;
@@ -1642,6 +1652,167 @@ void PanelCore::apply_audio_settings(const std::string &sink, const std::string 
     open_audio();
 }
 
+// ---- sound devices for other programs (digi_audio) ------------------------------------------
+
+namespace {
+
+// Each pw-loopback is a sink and a source: what is played into one comes out of
+// the other.
+constexpr const char *DIGI_RX_IN = "rigface_receive_in";     // the panel plays here ...
+[[maybe_unused]] constexpr const char *DIGI_RX = "rigface_receive";      // ... a program records this
+[[maybe_unused]] constexpr const char *DIGI_TX = "rigface_transmit";     // a program plays here ...
+constexpr const char *DIGI_TX_OUT = "rigface_transmit_out";  // ... and the panel records this
+
+/// The element that opens the device whose node is `node`, if it is there.
+[[maybe_unused]] std::optional<std::string> device_element(const std::vector<AudioDevice> &devices,
+                                                           const std::string &node)
+{
+    for (const AudioDevice &d : devices) {
+        const size_t at = d.element.find(node);
+        if (at == std::string::npos || at == 0)
+            continue;
+        const char before = d.element[at - 1];
+        const size_t end = at + node.size();
+        const char after = end < d.element.size() ? d.element[end] : ' ';
+        if ((before == '=' || before == '"') && (after == ' ' || after == '"'))
+            return d.element;
+    }
+    return std::nullopt;
+}
+
+#ifdef RIGFACE_LOOPBACK
+int spawn_loopback(const char *sink, const char *sink_text, const char *source,
+                   const char *source_text)
+{
+    auto props = [](const char *cls, const char *node, const char *text) {
+        return std::string("media.class=") + cls + " node.name=" + node + " node.description=\""
+               + text + "\"";
+    };
+    const std::string capture = props("Audio/Sink", sink, sink_text);
+    const std::string playback = props("Audio/Source", source, source_text);
+    const pid_t parent = getpid();
+    const pid_t pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);  // gone with the panel, however it ends
+        if (getppid() != parent)
+            _exit(0);
+        const int null = open("/dev/null", O_WRONLY);
+        if (null >= 0) {
+            dup2(null, STDOUT_FILENO);
+            dup2(null, STDERR_FILENO);
+        }
+        execlp("pw-loopback", "pw-loopback", "--name", sink, "--capture-props", capture.c_str(),
+               "--playback-props", playback.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    return pid > 0 ? int(pid) : 0;
+}
+#endif
+
+}  // namespace
+
+bool PanelCore::digi_audio_possible()
+{
+#ifdef RIGFACE_LOOPBACK
+    return true;
+#else
+    return false;
+#endif
+}
+
+void PanelCore::stop_digi_audio()
+{
+    rx.line_out = false;
+    if (digi_mic_)
+        digi_mic_->stop();
+    digi_mic_.reset();
+    std::unique_ptr<AudioOut> out;
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        digi_out_.swap(out);
+    }
+    out.reset();
+    for (int &pid : loopbacks_) {
+        if (pid > 0) {
+            kill(pid, SIGTERM);
+            waitpid(pid, nullptr, 0);
+        }
+        pid = 0;
+    }
+}
+
+void PanelCore::start_digi_audio()
+{
+    stop_digi_audio();
+    digi_audio_error.clear();
+    if (!cfg["digi_audio"].boolean())
+        return;
+#ifdef RIGFACE_LOOPBACK
+    // Only the ends the panel itself uses are looked for: devices of these names
+    // that are there already (made to last, in the PipeWire configuration) do.
+    std::optional<std::string> sink = device_element(audio_devices(false), DIGI_RX_IN);
+    std::optional<std::string> source = device_element(audio_devices(true), DIGI_TX_OUT);
+    if (!sink)
+        loopbacks_[0] = spawn_loopback(DIGI_RX_IN, "Rigface receive (the panel's end)", DIGI_RX,
+                                       "Rigface receive");
+    if (!source)
+        loopbacks_[1] = spawn_loopback(DIGI_TX, "Rigface transmit", DIGI_TX_OUT,
+                                       "Rigface transmit (the panel's end)");
+    // they take a moment to appear; opened before that, the default devices
+    // would be: the speaker a second time, and the microphone
+    const double give_up = monotonic() + 3.0;
+    while ((!sink || !source) && monotonic() < give_up) {
+        bool lost = false;
+        for (int i = 0; i < 2; ++i)
+            if (!(i ? source : sink) && (loopbacks_[i] <= 0
+                                         || waitpid(loopbacks_[i], nullptr, WNOHANG) != 0)) {
+                loopbacks_[i] = 0;
+                lost = true;               // could not be run, or ended at once
+            }
+        if (lost)
+            break;
+        usleep(100'000);
+        if (!sink)
+            sink = device_element(audio_devices(false), DIGI_RX_IN);
+        if (!source)
+            source = device_element(audio_devices(true), DIGI_TX_OUT);
+    }
+    if (sink && source) {
+        try {
+            auto out = std::make_unique<AudioOut>(*sink);
+            {
+                std::lock_guard<std::mutex> g(audio_lock_);
+                digi_out_.swap(out);
+            }
+            digi_mic_ = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); },
+                                                *source);
+            rx.line_out = true;
+            return;
+        } catch (const AudioError &e) {
+            digi_audio_error = e.what();
+        }
+    } else {
+        digi_audio_error = "pw-loopback (PipeWire) is needed to make them";
+    }
+#else
+    digi_audio_error = "only on Linux with PipeWire";
+#endif
+    stop_digi_audio();
+    std::fprintf(stderr, "no sound devices for other programs: %s\n", digi_audio_error.c_str());
+    notice = "The sound devices for other programs could not be made: " + digi_audio_error;
+    notice_until = monotonic() + 6.0;
+}
+
+void PanelCore::set_digi_audio(bool on)
+{
+    if (on == cfg["digi_audio"].boolean() && (!on || digi_out_))
+        return;
+    cfg["digi_audio"] = on;
+    save_config();
+    set_tx(false);                         // what is transmitted may be about to change
+    start_digi_audio();
+}
+
 // ---- TX meter: drive and ALC, and the transmitted spectrum ---------------------------------
 
 void PanelCore::read_tx_meter(const std::shared_ptr<Radio> &r)
@@ -1904,6 +2075,8 @@ void PanelCore::dsp_loop()
         std::lock_guard<std::mutex> g(audio_lock_);
         if (audio && !muted && !out.empty())
             audio->write(out.data(), out.size());
+        if (digi_out_ && !muted && !rx.line.empty())
+            digi_out_->write(rx.line.data(), rx.line.size());
     }
 }
 
@@ -2021,6 +2194,7 @@ void PanelCore::shutdown()
     *alive_ = false;
     if (mic)
         mic->stop();
+    stop_digi_audio();
     {
         std::lock_guard<std::mutex> g(audio_lock_);
         if (audio)
