@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,8 +27,15 @@ struct AudioDevice {
 };
 
 /// Playback (sinks) or capture (sources) devices, from GstDeviceMonitor:
-/// PipeWire, PulseAudio or ALSA, whichever the system has.
+/// PipeWire, PulseAudio or ALSA, whichever the system has. On Linux a child
+/// process (this program again) does the asking, and none are listed if it
+/// does not answer within a few seconds: see audio_devices_child().
 std::vector<AudioDevice> audio_devices(bool sources);
+
+/// First thing in main(): if this process is the child audio_devices() starts,
+/// list the devices on standard output and give the exit status. A program
+/// with audio.cpp in it that leaves this out would start itself all over.
+std::optional<int> audio_devices_child(int argc, char **argv);
 
 /// A QMX's own sound card (by name or element). Never the speaker or the
 /// microphone: its capture is the I/Q the panel already reads, and its playback
