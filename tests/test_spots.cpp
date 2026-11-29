@@ -68,6 +68,9 @@ void test_pota()
     check("POTA: three good spots of six", v.size() == 3);
     if (v.size() != 3)
         return;
+    // a fraction of a hertz is above nought and rounds to it (found by fuzzing)
+    check("POTA: a frequency that rounds to nothing is no spot",
+          parse_pota(R"([{"activator": "K4SWL", "frequency": 1e-300}, {"activator": "K4SWL", "frequency": 0.0004}])").empty());
     check("POTA: string frequency in kHz", v[0].freq == 14'062'000 && v[0].call == "K4SWL" && v[0].pota);
     check("POTA: mode, park and time", v[0].mode == Mode::CW && v[0].ref == "US-1234"
                                            && v[0].text == "Some State Park" && v[0].time == NOON - 600);
