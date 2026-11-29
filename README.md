@@ -190,9 +190,14 @@ demodulates it here. What is different from an HPSDR radio:
   panel drives VFO A in simplex; its A/B keys are its own two VFOs.
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
   this computer's microphone into the QMX sound card (the SSB source is set to
-  USB with `SS0;`; set `qmx_usb_tx_audio` false to use the radio's own mic
-  setting). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE from a
-  voice mode borrows CW mode while it is held.
+  USB with `SS0;`). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE
+  from a voice mode borrows CW mode while it is held.
+- To talk into the radio's own microphone instead — for one whose PTT also
+  keys an amplifier or an antenna switch, say — turn off **Transmit computer
+  audio** in the QMX settings (`qmx_usb_tx_audio` false in the config file).
+  The panel then stops sending `SS0;` but does not switch the radio back: if
+  it has been run with the setting on, set the SSB input back to Mic in the
+  radio's own menu. Then key with the radio's PTT; the panel follows it.
 - DIGI puts the radio in its DIGI mode (`MD6;`).
 - Split puts the transmit frequency in VFO B (`FB`) and sets the radio's
   split VFO mode (`FT2;`: receive A, transmit B), so keying at the radio

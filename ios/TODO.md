@@ -4,6 +4,28 @@ What the iPad app (`ios/`) still lacks next to the desktop front panel, and
 what has been written but not yet proven. Tick things off as they are done;
 the desktop's own gaps are in the README under "Not there yet".
 
+## A QMX over USB: the first run
+
+Nothing here has run on an iPad. What it takes to try it:
+
+- An iPad with an M-series chip on iPadOS 17 or later: DriverKit does not
+  exist on other iPads, and the project targets 17.0.
+- A paid Apple Developer Program team. A free personal team probably cannot
+  sign the DriverKit capabilities (not confirmed).
+
+1. In Xcode, open `ios/Rigface.xcodeproj` and set the team on both targets,
+   Rigface and RigfaceSerial. Automatic signing should then fetch the
+   development versions of the DriverKit entitlements.
+2. Turn on Developer Mode on the iPad (Settings → Privacy & Security) and run
+   the app on it from Xcode.
+3. On the iPad, switch the driver on: Settings → Apps → Rigface → Drivers.
+4. Plug in the QMX, then RADIO → Connect to the QMX. The driver logs as
+   `RigfaceSerial:` in Console if it loads.
+
+The first two items below are the likeliest to stop step 4, and both can be
+settled without an iPad: plug the QMX into a Mac and read its IDs and
+interface numbers (System Information, or `ioreg -p IOUSB -l`).
+
 ## To verify on hardware
 
 Written and compiling for a real iPad, never run on one.
@@ -11,7 +33,17 @@ Written and compiling for a real iPad, never run on one.
 - [ ] **QMX USB IDs.** The driver matches vendor 0x0483, product 0xA34C
       (`ios/Driver/Info.plist`, and the vendor in
       `ios/Driver/RigfaceSerial.entitlements`). Check against a real QMX in
-      System Information; if they differ the driver never loads.
+      System Information; if they differ the driver never loads. The numbers
+      were written from memory. The Android app uses the same ones and has
+      connected to a QMX, but it also accepts any device named "QMX", so that
+      does not confirm them.
+- [ ] **The driver's matching keys.** The personality in
+      `ios/Driver/Info.plist` matches on vendor + product + interface class,
+      subclass and protocol. USB interface matching is believed to accept
+      only fixed sets of keys (such as vendor + product + configuration value
+      + interface number), in which case this mixed set never matches. Check
+      it against Apple's USB matching documentation; the fix needs the
+      number of the QMX's CDC data interface.
 - [ ] **The driver loads and CAT works.** Switch it on under Settings → Apps →
       Rigface → Drivers, plug in the QMX, RADIO → Connect to the QMX. The
       driver logs as `RigfaceSerial:` in Console.
@@ -59,7 +91,8 @@ On the desktop, not on the iPad.
 ## Build and distribution
 
 - [ ] **Signing.** No development team is set in the project; both targets
-      (Rigface and RigfaceSerial) need one to run on an iPad.
+      (Rigface and RigfaceSerial) need one to run on an iPad, probably from
+      a paid developer account (see the first run, above).
 - [ ] **Apple's DriverKit entitlements for distribution** (DriverKit, USB
       transport for the QMX's vendor ID, communicates-with-drivers). Until
       they are granted the app can only be side-loaded from Xcode.

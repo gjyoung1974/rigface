@@ -214,7 +214,14 @@ void Panel::build()
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(prov);
 
-    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, nullptr);
+    // GTK 4.20 replaced the dark-theme switch and warns about the old one;
+    // the new one is set by number (GTK_INTERFACE_COLOR_SCHEME_DARK) so this
+    // still builds against the older GTK of Debian 12.
+    GtkSettings *settings = gtk_settings_get_default();
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme"))
+        g_object_set(settings, "gtk-interface-color-scheme", 2, nullptr);
+    else
+        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, nullptr);
 
     win = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(win), "Rigface");
@@ -1624,6 +1631,19 @@ int run_app(int argc, char **argv)
                          gtk_window_present(GTK_WINDOW(s->panel->win));
                      }),
                      &session);
+    // macOS: Quit in the menu, Cmd-Q, the Dock and logging out end the program
+    // from inside Cocoa without g_application_run() returning, unless there is
+    // a "quit" action for them to call. Without this the radio was left as it
+    // was (transmitting, a QMX in IQ mode) and the settings were not saved.
+    GSimpleAction *quit = g_simple_action_new("quit", nullptr);
+    g_signal_connect(quit, "activate", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
+                         auto *s = static_cast<Session *>(data);
+                         if (s->panel)
+                             gtk_window_close(GTK_WINDOW(s->panel->win));
+                     }),
+                     &session);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(quit));
+    g_object_unref(quit);
     // Ctrl-C and `kill` close the window properly: transmit off, settings saved.
     for (int sig : {SIGINT, SIGTERM})
         g_unix_signal_add(sig, +[](gpointer data) -> gboolean {
