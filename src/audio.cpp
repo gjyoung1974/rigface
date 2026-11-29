@@ -1,9 +1,18 @@
 #include "audio.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 
 #include <gst/gst.h>
+
+#ifdef __linux__
+#include <csignal>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace rigface {
 
@@ -142,11 +151,9 @@ const char *api_of(const std::string &element)
     return nullptr;
 }
 
-}  // namespace
-
 // ---- devices -----------------------------------------------------------------
 
-std::vector<AudioDevice> audio_devices(bool sources)
+std::vector<AudioDevice> list_devices(bool sources)
 {
     init();
     GstDeviceMonitor *mon = gst_device_monitor_new();
@@ -202,6 +209,106 @@ std::vector<AudioDevice> audio_devices(bool sources)
     return out;
 }
 
+#ifdef __linux__
+// GStreamer's PipeWire elements share one connection to PipeWire in a process,
+// and its device provider, asked for the devices while a pipewiresink or
+// pipewiresrc of ours is open on that connection, never answers (pipewire
+// 1.4.2: its loop thread spins with the loop locked, so the streams stop too).
+// So the devices are listed by a child process, which has no streams, and
+// which can be given up on.
+constexpr const char *CHILD_ARG = "--audio-devices";
+constexpr const char *CHILD_MAGIC = "rigface audio devices";
+constexpr int CHILD_TIMEOUT_MS = 5000;
+
+std::string one_line(std::string text)
+{
+    for (char &c : text)
+        if (c == '\t' || c == '\n' || c == '\r')
+            c = ' ';
+    return text;
+}
+
+std::vector<AudioDevice> list_in_child(bool sources)
+{
+    std::vector<AudioDevice> out;
+    // by this name the program is found even if its file has been replaced
+    const char *argv[] = {"/proc/self/exe", CHILD_ARG, sources ? "sources" : "sinks", nullptr};
+    GPid pid = 0;
+    int fd = -1;
+    GError *err = nullptr;
+    if (!g_spawn_async_with_pipes(nullptr, const_cast<char **>(argv), nullptr,
+                                  G_SPAWN_DO_NOT_REAP_CHILD, nullptr, nullptr, &pid, nullptr, &fd,
+                                  nullptr, &err)) {
+        std::fprintf(stderr, "sound devices not listed: %s\n", err->message);
+        g_error_free(err);
+        return out;
+    }
+    std::string text;
+    const gint64 give_up = g_get_monotonic_time() + CHILD_TIMEOUT_MS * 1000;
+    bool ended = false;
+    while (!ended) {
+        const gint64 left = (give_up - g_get_monotonic_time()) / 1000;
+        pollfd p{fd, POLLIN, 0};
+        if (left <= 0 || poll(&p, 1, int(left)) <= 0)
+            break;
+        char buf[4096];
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n > 0)
+            text.append(buf, size_t(n));
+        else
+            ended = true;
+    }
+    close(fd);
+    if (!ended) {
+        std::fprintf(stderr, "sound devices not listed: no answer in %d s\n", CHILD_TIMEOUT_MS / 1000);
+        kill(pid, SIGKILL);
+    }
+    waitpid(pid, nullptr, 0);
+    g_spawn_close_pid(pid);
+    // "<magic>", then a device a line: name, tab, element
+    size_t at = text.find('\n');
+    if (!ended || at == std::string::npos || text.substr(0, at) != CHILD_MAGIC)
+        return out;
+    for (++at; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string line = text.substr(at, end - at);
+        const size_t tab = line.find('\t');
+        if (tab != std::string::npos && tab + 1 < line.size())
+            out.push_back({line.substr(0, tab), line.substr(tab + 1)});
+        at = end + 1;
+    }
+    return out;
+}
+#endif
+
+}  // namespace
+
+std::vector<AudioDevice> audio_devices(bool sources)
+{
+#ifdef __linux__
+    return list_in_child(sources);
+#else
+    return list_devices(sources);
+#endif
+}
+
+std::optional<int> audio_devices_child([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
+{
+#ifdef __linux__
+    if (argc == 3 && !std::strcmp(argv[1], CHILD_ARG)) {
+        std::string text = std::string(CHILD_MAGIC) + "\n";
+        for (const AudioDevice &d : list_devices(!std::strcmp(argv[2], "sources")))
+            text += one_line(d.name) + "\t" + one_line(d.element) + "\n";
+        std::fputs(text.c_str(), stdout);
+        std::fflush(stdout);
+        _exit(0);                          // not through GStreamer's own ending
+    }
+#endif
+    return std::nullopt;
+}
+
 // ---- AudioOut ----------------------------------------------------------------
 
 AudioOut::AudioOut(const std::string &sink)
@@ -213,6 +320,14 @@ AudioOut::AudioOut(const std::string &sink)
                    + (sink.empty() ? default_sink() : sink));
     src_ = gst_bin_get_by_name(GST_BIN(pipe_), "src");
     gst_element_set_state(pipe_, GST_STATE_PLAYING);
+    // A pipewiresink that has its format and no buffer yet waits for one in
+    // PipeWire's loop thread, with the loop locked (pipewire 1.4.2,
+    // on_param_changed()): until audio came, nothing else of PipeWire's could be
+    // opened in this process, and opening it from the main thread waited for ever.
+    if (sink.rfind("pipewire", 0) == 0) {
+        const std::vector<float> silence(AUDIO_RATE / 50);
+        write(silence.data(), silence.size());
+    }
 }
 
 AudioOut::~AudioOut()

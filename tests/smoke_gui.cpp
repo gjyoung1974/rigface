@@ -682,8 +682,10 @@ void activate(GtkApplication *app, gpointer data)
 
 }  // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    if (const std::optional<int> status = audio_devices_child(argc, argv))
+        return *status;
     char dir[] = "/tmp/rigface-smoke-XXXXXX";
     if (!mkdtemp(dir))
         return 2;
