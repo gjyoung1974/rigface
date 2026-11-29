@@ -761,6 +761,8 @@ void PanelCore::select_band(const std::string &name)
                 vfo()["mode"] = "USB";
             }
     }
+    if (split() && name != cur)            // in split the transmit VFO comes along
+        other_vfo() = vfo();
     apply_caps();                          // a saved entry may not suit this radio
 }
 
@@ -961,6 +963,11 @@ void PanelCore::toggle_split()
     if (tx_on)                             // not in the middle of an over
         return;
     cfg["split"] = !split();
+    // the transmit VFO starts here when it is on another band (VFO B's default,
+    // 14.200, from anywhere but 20 m): few rigs split across bands, and a QMX
+    // would follow VFO B to its band
+    if (split() && band_name(other_vfo()["freq"].integer()) != band_name(vfo()["freq"].integer()))
+        other_vfo() = vfo();
     apply_all();
 }
 
@@ -1573,10 +1580,42 @@ void PanelCore::write_qmx_menu(const std::vector<std::pair<qmx::MenuItem, std::s
 
 void PanelCore::open_audio()
 {
+    // a QMX's card as speaker or microphone (an older version offered it): a
+    // feedback loop through the transmitter, so the system default instead
+    std::string sink = !args.audio_sink.empty() ? args.audio_sink : cfg["audio_sink"].str();
+    std::string source = cfg["audio_source"].str();
+    for (std::string *e : {&sink, &source})
+        if (is_qmx_device(*e)) {
+            std::fprintf(stderr, "not using the QMX's sound card as %s: %s\n",
+                         e == &sink ? "speaker" : "microphone", e->c_str());
+            e->clear();
+            notice = "The QMX's sound card cannot be the speaker or microphone: using the default";
+            notice_until = monotonic() + 6.0;
+        }
+    // ... nor by way of the system default, which a newly plugged QMX can become
+    for (std::string *e : {&sink, &source})
+        if (e->empty()) {
+            const std::vector<AudioDevice> devs = audio_devices(e == &source);
+            auto is_default = [](const AudioDevice &d) {
+                return d.name.find("(default)") != std::string::npos;
+            };
+            auto def = std::find_if(devs.begin(), devs.end(), is_default);
+            if (def != devs.end() && (is_qmx_device(def->name) || is_qmx_device(def->element))) {
+                auto other = std::find_if(devs.begin(), devs.end(), [](const AudioDevice &d) {
+                    return !is_qmx_device(d.name) && !is_qmx_device(d.element);
+                });
+                if (other != devs.end())
+                    *e = other->element;
+                std::fprintf(stderr, "the system's default %s is the QMX: using %s\n",
+                             e == &sink ? "output" : "input",
+                             other != devs.end() ? other->name.c_str() : "none");
+                if (other == devs.end() && e == &sink)
+                    *e = "fakesink";       // nowhere rather than into the transmitter
+            }
+        }
     std::unique_ptr<AudioOut> out;
     try {
-        out = std::make_unique<AudioOut>(!args.audio_sink.empty() ? args.audio_sink
-                                                                  : cfg["audio_sink"].str());
+        out = std::make_unique<AudioOut>(sink);
     } catch (const AudioError &e) {
         std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
     }
@@ -1587,8 +1626,7 @@ void PanelCore::open_audio()
     out.reset();                           // the old one, outside the lock
     if (mic)
         mic->stop();
-    mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); },
-                                  cfg["audio_source"].str());
+    mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); }, source);
 }
 
 void PanelCore::apply_audio_settings(const std::string &sink, const std::string &source)

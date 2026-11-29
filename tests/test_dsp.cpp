@@ -147,6 +147,48 @@ void test_noise_reduction()
     const double level = rms(got, FS / 4) / rms(tone, FS / 4);
     std::printf("     clean tone level after noise reduction: %.3f\n", level);
     check("noise reduction passes a clean tone (within 1 dB)", level > 0.89 && level < 1.12);
+
+    // "Musical noise": on plain noise, bins that pop open for a frame or two
+    // sound as ticks. Count the 512-point frames x bins (300 Hz - 3 kHz) of the
+    // output more than 10x their bin's median power: plain noise has 0.1%.
+    for (int lvl = 1; lvl <= 3; ++lvl) {
+        NoiseReduction q;
+        std::vector<float> o;
+        for (size_t i = 0; i + block <= size_t(FS) * 3; i += block) {
+            std::vector<float> b(block);
+            for (float &v : b)
+                v = g(rng);
+            std::vector<float> y = q.process(b, lvl);
+            o.insert(o.end(), y.begin(), y.end());
+        }
+        const int N = 512;
+        std::vector<std::vector<double>> cols(30);
+        for (size_t s = FS * 3 / 2; s + N <= o.size(); s += N / 2)
+            for (int k = 0; k < 30; ++k) {
+                const int bin = 4 + k;     // 375 Hz .. 3 kHz
+                double re = 0, im = 0;
+                for (int t = 0; t < N; ++t) {
+                    const double w = (0.5 - 0.5 * std::cos(2 * M_PI * t / N)) * o[s + t];
+                    re += w * std::cos(2 * M_PI * bin * t / N);
+                    im -= w * std::sin(2 * M_PI * bin * t / N);
+                }
+                cols[k].push_back(re * re + im * im);
+            }
+        size_t pops = 0, total = 0;
+        for (std::vector<double> c : cols) {
+            std::vector<double> sorted = c;
+            std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end());
+            const double med = sorted[sorted.size() / 2];
+            for (double v : c) {
+                pops += v > 10 * med;
+                ++total;
+            }
+        }
+        const double pct = 100.0 * double(pops) / double(total);
+        std::printf("     NR%d on noise: %.2f%% of bins pop out\n", lvl, pct);
+        check("NR" + std::to_string(lvl) + " leaves little musical noise (under 2% of bins pop out)",
+              pct < 2.0);
+    }
 }
 
 void test_receiver_paths()
