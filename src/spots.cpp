@@ -139,10 +139,13 @@ std::vector<Spot> parse_pota(const std::string &json)
         const std::optional<double> khz = number(e.get("frequency"));
         Spot s;
         s.call = upper(trim(e.get("activator").str()));
-        // not NaN, and not beyond what can be tuned to
-        if (!khz || !(*khz > 0 && *khz * 1000.0 <= MAX_FREQ) || !plausible_call(s.call))
+        if (!khz)
             continue;
         s.freq = std::round(*khz * 1000.0);
+        // not NaN, not a fraction of a hertz that rounds to none, and not
+        // beyond what can be tuned to: the bounds of a cluster spot
+        if (!(s.freq >= 100e3 && s.freq <= MAX_FREQ) || !plausible_call(s.call))
+            continue;
         s.mode_text = upper(trim(e.get("mode").str()));
         s.mode = mode_of(s.mode_text, s.freq);
         s.ref = trim(e.get("reference").str());
