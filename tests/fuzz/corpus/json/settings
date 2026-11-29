@@ -1,0 +1,1 @@
+{"vfo": [{"freq": 7100000, "mode": "LSB"}, {"freq": 14074000, "mode": "DIGI"}], "split": false, "rf_gain": {"40m": 20, "20m": -3}, "pitch": 600, "span": 1.92e5, "name": null, "radio": "qmx:/dev/ttyACM0"}

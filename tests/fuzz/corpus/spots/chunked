@@ -1,0 +1,9 @@
+HTTP/1.1 200 OK
+Transfer-Encoding: chunked
+
+3a
+[{"activator": "W1AW/3", "frequency": 7074.5, "mode": "FT8"}
+1
+]
+0
+

@@ -343,7 +343,7 @@ PANEL(void, logQmxMenu)
     // what the session has set, which the menu (the saved settings) does not show
     if (const std::shared_ptr<QmxRadio> q = g->qmx_radio())
         q->post([](QmxRadio::Cat &cat) {
-            for (const char *cmd : {"SS", "Q9", "MD", "TQ"})
+            for (const char *cmd : {"SS", "Q9", "MD", "IF", "TQ"})
                 __android_log_print(ANDROID_LOG_INFO, "rigface", "menu: %s; -> %s", cmd,
                                     cat.query(cmd).value_or("(no answer)").c_str());
             return false;

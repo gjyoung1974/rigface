@@ -1,0 +1,9 @@
+fmv F 7074000 f
+V VFOB
+V TX
+S 1 TX
+i
+x
+_
+\set_powerstat 1
+Q

@@ -11,6 +11,12 @@ namespace {
 const Json NULL_JSON;
 const Json::Object EMPTY_OBJECT;
 
+/// Converting a double outside this range to int64_t is undefined.
+bool fits_int64(double v)
+{
+    return v >= -9223372036854775808.0 && v < 9223372036854775808.0;
+}
+
 void append_utf8(std::string &out, uint32_t cp)
 {
     if (cp < 0x80) {
@@ -227,7 +233,9 @@ struct Parser {
         double v = std::strtod(text.c_str(), &end);
         if (!end || *end)
             return fail();
-        return is_float ? Json(v) : Json(static_cast<int64_t>(v));
+        if (is_float || !fits_int64(v))    // an integer too long for 64 bits is kept as a float
+            return Json(v);
+        return Json(static_cast<int64_t>(v));
     }
 };
 
@@ -240,7 +248,7 @@ double Json::num(double fallback) const
 
 int64_t Json::integer(int64_t fallback) const
 {
-    return is_number() || type_ == Type::Bool ? static_cast<int64_t>(num_) : fallback;
+    return (is_number() || type_ == Type::Bool) && fits_int64(num_) ? static_cast<int64_t>(num_) : fallback;
 }
 
 bool Json::boolean(bool fallback) const

@@ -120,7 +120,7 @@ bool parse_int(const std::string &s, long long &out)
 {
     char *end = nullptr;
     const double v = std::strtod(s.c_str(), &end);     // "14074000.000000" is sent too
-    if (s.empty() || *end || !std::isfinite(v))
+    if (s.empty() || *end || !(std::fabs(v) < 1e15))   // not NaN, and well inside a long long
         return false;
     out = std::llround(v);
     return true;

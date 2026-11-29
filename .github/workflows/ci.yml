@@ -12,6 +12,9 @@
 #   android    the Android app (android/): a release .apk with its native
 #              library for arm64 and x86_64, signed with the key in the
 #              ANDROID_* secrets or else a throwaway debug key; not run
+#   security   the unit tests under the address and undefined-behaviour
+#              sanitizers, then the parsers of untrusted input fuzzed for a
+#              minute each (tests/fuzz/); CodeQL is in codeql.yml
 #   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
@@ -239,6 +242,34 @@ jobs:
           name: rigface-android
           path: build/rigface-*-android.apk
           if-no-files-found: error
+
+  security:
+    name: Sanitizers and fuzzing
+    # No GTK or GStreamer: what is tested here builds without them. A release
+    # does not wait for this job: fuzzing is random, and a tag should not fail
+    # on an input found that minute.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests under the sanitizers
+        run: make sanitize CXX=clang++
+      - name: Fuzz with libFuzzer, a minute for each harness
+        run: make fuzz CXX=clang++ FUZZ_ENGINE=libfuzzer FUZZ_TIME=60
+      - name: The same harnesses with g++ and the standalone driver
+        run: make fuzz BUILD=build/gcc FUZZ_RUNS=50000
+      - name: Inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: |
+            build/fuzz/crash-*
+            build/fuzz/timeout-*
+            build/fuzz/oom-*
+            build/fuzz/leak-*
+            build/gcc/fuzz/crash-*
+          if-no-files-found: ignore
 
   riscv64:
     name: debian13 riscv64 (emulated)

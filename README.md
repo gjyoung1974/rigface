@@ -301,6 +301,8 @@ leaves out; an empty menu text is refused.
     ./build/rigface --demo
     make test            # rigctld, DSP, keyer and QMX CAT tests (no display needed)
     make check           # that, and a smoke test against the simulator (needs a display)
+    make sanitize        # make test again under the address and undefined-behaviour sanitizers
+    make fuzz            # fuzz the parsers of untrusted input; see tests/fuzz/README.md
     sudo make install    # /usr/local/bin; PREFIX= and DESTDIR= as usual
     make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
     make appimage        # rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
