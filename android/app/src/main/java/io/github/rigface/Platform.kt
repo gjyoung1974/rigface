@@ -142,6 +142,47 @@ object Platform {
         }
     }
 
+    private var volumeBefore = -1
+
+    /**
+     * Android applies its media volume to what is played into the radio's
+     * sound card, so transmit audio would be as quiet as the slider. full:
+     * turn it right up, remembering where it was; else put it back.
+     *
+     * The volume is that of wherever Android sends music, which is the
+     * radio's sound card unless headphones are in the way: then it is left
+     * alone, rather than deafen whoever wears them.
+     */
+    @JvmStatic
+    @Synchronized
+    fun radioVolume(full: Boolean) {
+        try {
+            val stream = AudioManager.STREAM_MUSIC
+            if (!full) {
+                if (volumeBefore >= 0) audio.setStreamVolume(stream, volumeBefore, 0)
+                volumeBefore = -1
+                return
+            }
+            val outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            // (asking Android where music goes is no use: it says the speaker for a
+            // few seconds after anything has played there, the radio otherwise)
+            radioCard(outs) ?: return
+            val music = outs.none {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            }
+            val max = audio.getStreamMaxVolume(stream)
+            val now = audio.getStreamVolume(stream)
+            if (music && now < max) {
+                if (volumeBefore < 0) volumeBefore = now
+                audio.setStreamVolume(stream, max, 0)
+            }
+            android.util.Log.i("rigface", "media volume for transmit: was $now of $max, no headphones: $music, now ${audio.getStreamVolume(stream)}")
+        } catch (e: Exception) {
+            // Do Not Disturb can forbid it: the over goes out at the slider's level
+        }
+    }
+
     // ---- the QMX's USB port (QmxUsb.kt)
 
     @JvmStatic
