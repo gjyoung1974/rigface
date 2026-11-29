@@ -397,9 +397,14 @@ const std::vector<Step> STEPS = {
          p.on_spots({}, true);
          p.spot_list.clear();
          p.set_mode(Mode::USB);
+         p.cfg["qmx_start_at_radio"] = true;   // the simulated QMX is on 7.100 USB
+         check("panel is elsewhere before the QMX", vfo_freq(p) != 7'100'000);
          p.start_demo("qmx");
      }},
     {4000, [](Panel &p) {
+         check("QMX: started on the radio's frequency",
+               vfo_freq(p) == 7'100'000 && p.radio->rx_freq == 7'100'000 && p.vfo_mode() == Mode::USB);
+         p.cfg["qmx_start_at_radio"] = false;
          check("simulated QMX streaming", p.radio && p.radio->streaming
                                               && std::string(p.radio->caps.kind) == "qmx");
          check("QMX scope is 48 kHz with the IF offset", p.scope->rate == 48000 && p.scope->mark != 0);

@@ -130,7 +130,7 @@ const char *const DEFAULTS = R"({
  "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "",
- "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_audio_in": "", "qmx_audio_out": "",
+ "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
@@ -988,8 +988,10 @@ void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t>
 {
     if (r != radio || tx_on || ext_tx)
         return;
-    if (f && r->rx_freq == *f)             // the radio's frequency is the IF through a transverter
-        vfo()["freq"] = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
+    if (f && r->rx_freq == *f) {           // the radio's frequency is the IF through a transverter
+        const int64_t rf = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
+        vfo()["freq"] = radio_freq(rf) == *f ? rf : *f;   // ... unless it left that band's IF
+    }
     if (mode && r->caps.has_mode(*mode) && r->mode() == *mode)
         vfo()["mode"] = mode_name(*mode);
     // Straight after a band key, and not on that band: the radio would not go
@@ -1188,6 +1190,7 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
     if (where.qmx) {
         auto q = std::make_shared<QmxRadio>();
         q->usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
+        q->start_at_radio = cfg["qmx_start_at_radio"].boolean();
         q->caps.smeter_cal = cfg["qmx_smeter_cal"].num(q->caps.smeter_cal);
         std::weak_ptr<Radio> weak = q;
         q->on_panel = [this, idle = idle_, weak](std::optional<int64_t> f, std::optional<Mode> m) {
@@ -1314,6 +1317,7 @@ QmxSettings PanelCore::qmx_settings()
     QmxSettings s;
     s.port = cfg["qmx_port"].str();
     s.usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
+    s.start_at_radio = cfg["qmx_start_at_radio"].boolean();
     s.iq_swap = cfg["qmx_iq_swap"].boolean();
     s.smeter_cal = cfg["qmx_smeter_cal"].num(qmx::caps().smeter_cal);
     s.mic_gain = cfg["mic_gain"].num(4.0);
@@ -1333,6 +1337,7 @@ void PanelCore::apply_qmx_settings(const QmxSettings &s, bool connect_now)
                         || s.audio_in != old.audio_in || s.audio_out != old.audio_out;
     cfg["qmx_port"] = s.port;
     cfg["qmx_usb_tx_audio"] = s.usb_tx_audio;
+    cfg["qmx_start_at_radio"] = s.start_at_radio;
     cfg["qmx_iq_swap"] = s.iq_swap;
     cfg["qmx_smeter_cal"] = s.smeter_cal;
     cfg["mic_gain"] = s.mic_gain;

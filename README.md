@@ -269,6 +269,13 @@ as the key port, since asserting DTR on it can key the radio. Config keys:
 `keyer_port` (empty = none), `keyer_mode` (`straight`, `iambic_a`,
 `iambic_b`), `keyer_wpm`, `keyer_swap`.
 
+**Start on the radio's frequency**, in the same settings, decides where a
+session begins. Off (the default), the radio is moved to the band, frequency
+and mode this panel was last used on. On, the panel takes the radio's
+instead and sends it nothing until you tune — the one to choose if an
+antenna tuner or amplifier is set up for the band the radio is on. Config
+key: `qmx_start_at_radio`.
+
 The same things as config keys: `qmx_port` (empty = find the radio on USB),
 `qmx_iq_swap` (true if the scope is mirrored), `qmx_smeter_cal`
 (dBm at ADC full scale; the default is a guess), `qmx_audio_in` /

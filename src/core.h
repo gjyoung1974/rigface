@@ -51,6 +51,7 @@ constexpr int CW_MEMORIES = 8;             // F1..F8
 struct QmxSettings {
     std::string port;                      // serial port; empty: find the radio on USB
     bool usb_tx_audio = true;              // transmit this computer's microphone
+    bool start_at_radio = false;           // connect on the radio's frequency and mode, not ours
     bool iq_swap = false;
     double smeter_cal = -20.0;             // dBm at ADC full scale
     double mic_gain = 4.0;

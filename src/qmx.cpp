@@ -595,6 +595,8 @@ void QmxRadio::session()
     split_ = check_ft_ = tx_moved_ = false;
     need_lo_ = has_pl_ = has_ft_ = has_if_ = has_sr_ = true;
     sent_wpm_ = 0;
+    if (start_at_radio && !std::exchange(started_, true))
+        take_radio_vfo();
     double now = monotonic();
     last_iq_ = now;
     std::string audio_err = start_iq();
@@ -732,6 +734,29 @@ void QmxRadio::read_lo()
 
 /// Pick up tuning and mode changes made with the radio's own knobs
 /// (firmware without IF;).
+/// Start where the radio is: its VFO A and mode become ours before anything
+/// is sent to it. What it does not answer is set from the panel as usual.
+void QmxRadio::take_radio_vfo()
+{
+    std::optional<long long> f = to_int(query("FA"));
+    const std::optional<long long> md = to_int(query("MD"));
+    const std::optional<Mode> name = md ? md_mode(*md) : std::nullopt;
+    if (f && *f <= 0)
+        f.reset();
+    if (f) {
+        if (tx_freq == rx_freq)            // simplex: transmit goes along
+            tx_freq = *f;
+        rx_freq = *f;
+        sent_freq = *f;
+    }
+    if (name) {
+        mode_ = *name;
+        sent_mode_ = name;
+    }
+    if ((f || name) && on_panel)
+        on_panel(f ? std::optional<int64_t>(*f) : std::nullopt, name);
+}
+
 void QmxRadio::follow_panel(double now)
 {
     std::optional<long long> f = to_int(query("FA"));

@@ -100,6 +100,9 @@ public:
     bool cw_key(bool down) override;
 
     bool usb_tx_audio = true;              // tell the radio to transmit the audio we send it
+    /// Start where the radio is: on connecting, VFO A and the mode are read
+    /// from it (and told through on_panel) instead of being set from rx_freq.
+    bool start_at_radio = false;
 
     // ---- RIT and SWR protection, as the radio reports them
     std::atomic<int> rit{0};               // Hz, set at the radio
@@ -148,6 +151,7 @@ private:
     void end_tx();
     void read_lo();
     void follow_panel(double now);
+    void take_radio_vfo();
     void follow(double now, std::optional<long long> f, std::optional<long long> md);
     void read_status(double now);
     void keyed(double now, bool tx);
@@ -176,6 +180,7 @@ private:
     std::optional<Mode> sent_mode_;
     double t_set_ = 0.0;
     bool need_lo_ = true;
+    bool started_ = false;                 // start_at_radio is for the first session only
     bool has_pl_ = true;
     int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
     bool split_ = false;                   // transmitting on VFO B
