@@ -183,7 +183,8 @@ private:
     bool started_ = false;                 // start_at_radio is for the first session only
     bool has_pl_ = true;
     int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
-    bool split_ = false;                   // transmitting on VFO B
+    bool split_ = false;                   // split: transmitting elsewhere
+    bool split_b_ = false;                 // ... on VFO B (FB, FT2): same band only
     bool has_ft_ = true;                   // the radio takes FT2; false: move VFO A per over
     bool check_ft_ = false;                // read FT back once to find out
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over

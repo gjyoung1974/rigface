@@ -82,6 +82,11 @@ int main()
     check("IF too short refused", !parse_if("00007074000     +0200"));
     check("IF garbage refused", !parse_if("0000707400x     +02001000012001000 "));
 
+    // ---- split within a band only
+    check("same band", same_band(14'060'000, 14'065'000) && same_band(7'000'000, 7'300'000));
+    check("other band", !same_band(7'100'000, 14'200'000) && !same_band(14'060'000, 21'200'000));
+    check("out of band never the same", !same_band(16'000'000, 16'001'000));
+
     // a column count too long for an int once threw out of the radio's thread
     const std::optional<MenuItem> huge = parse_menu_item("0|0|Band config.[99999999999999999999]");
     check("menu item with an impossible column count", huge && huge->columns == 0);

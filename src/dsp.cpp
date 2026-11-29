@@ -317,8 +317,14 @@ std::vector<float> NoiseReduction::process(const std::vector<float> &a, int leve
 
 void NoiseReduction::frame(int level)
 {
-    static const double OVER[] = {1.5, 2.0, 3.0};      // how much noise to take off
-    static const double FLOOR[] = {0.25, 0.12, 0.06};  // the least a bin is scaled by
+    // Decision-directed Wiener gain (Ephraim & Malah): the a priori SNR is
+    // mostly last frame's cleaned power over the noise, so a noise bin that
+    // peaks for one frame barely opens (no "musical" ticks), while speech,
+    // which lasts, opens within a frame or two. The level only sets how far
+    // noise goes down: taking off more than the noise (as spectral
+    // subtraction's over-subtraction did) chops weak speech and sounds clipped.
+    static const double FLOOR[] = {0.30, 0.20, 0.13};  // -10, -14, -18 dB
+    constexpr double ALPHA = 0.98;
     const int l = std::clamp(level, 1, 3) - 1;
     static const Fft plan(FRAME);
     std::vector<cfloat> x(FRAME);
@@ -327,15 +333,17 @@ void NoiseReduction::frame(int level)
     plan.forward(x.data());
     for (int i = 0; i < BINS; ++i) {
         const double p = double(x[i].real()) * x[i].real() + double(x[i].imag()) * x[i].imag();
-        power_[i] = primed_ ? 0.5 * power_[i] + 0.5 * p : p;
         smooth_[i] = primed_ ? 0.85 * smooth_[i] + 0.15 * p : p;     // 35 ms, for the minimum
         cur_min_[i] = std::min(cur_min_[i], smooth_[i]);
         const double nf = noise(i);
-        const double g = std::max(FLOOR[l], 1.0 - OVER[l] * nf / std::max(power_[i], 1e-20));
-        gain_[i] = g > gain_[i] ? g : 0.6 * gain_[i] + 0.4 * g;   // open at once, close gently
-        x[i] *= float(gain_[i]);
+        const double post = std::max(p / nf - 1.0, 0.0);              // a posteriori SNR - 1
+        const double prio = primed_ ? ALPHA * power_[i] / nf + (1.0 - ALPHA) * post : post;
+        const double g = std::max(FLOOR[l], prio / (1.0 + prio));
+        gain_[i] = g;
+        power_[i] = g * g * p;              // the cleaned power, for the next frame
+        x[i] *= float(g);
         if (i && i < FRAME / 2)
-            x[FRAME - i] *= float(gain_[i]);
+            x[FRAME - i] *= float(g);
     }
     primed_ = true;
     if (++frames_ % SUBWIN == 0) {          // the oldest sub-window's minima give way

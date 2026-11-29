@@ -74,8 +74,9 @@ private:
 /// minimum statistics: the lowest its smoothed power has been in the last
 /// second, scaled up by the bias of such a minimum. Speech, keyed CW and data
 /// tones come and go within that second, so they stand clear of it; a carrier
-/// held longer is taken as noise. Each bin is scaled by a Wiener-like gain
-/// with a floor that keeps a little noise rather than leave "musical" tones.
+/// held longer is taken as noise. Each bin is scaled by a Wiener gain on a
+/// decision-directed a priori SNR, with a floor that keeps a little noise:
+/// a noise peak lasting one frame does not open a bin, so no "musical" ticks.
 class NoiseReduction {
 public:
     static constexpr int FRAME = 512;
@@ -100,7 +101,8 @@ private:
     std::vector<float> pend_;               // input not yet in a frame
     std::vector<float> acc_;                // overlap-add accumulator
     std::vector<float> out_;                // finished output
-    std::vector<double> power_, smooth_, gain_;
+    std::vector<double> power_;             // last frame's cleaned power per bin
+    std::vector<double> smooth_, gain_;
     std::vector<double> cur_min_;           // this sub-window's minimum per bin
     std::vector<double> mins_;              // NSUB x BINS earlier sub-window minima
     int frames_ = 0;

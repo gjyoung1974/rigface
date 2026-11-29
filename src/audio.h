@@ -29,6 +29,12 @@ struct AudioDevice {
 /// PipeWire, PulseAudio or ALSA, whichever the system has.
 std::vector<AudioDevice> audio_devices(bool sources);
 
+/// A QMX's own sound card (by name or element). Never the speaker or the
+/// microphone: its capture is the I/Q the panel already reads, and its playback
+/// is the radio's transmit audio, which in DIGI keys the transmitter by itself
+/// (received audio played there goes straight back out on the air).
+bool is_qmx_device(const std::string &name_or_element);
+
 class AudioOut {
 public:
     /// `sink`: a GStreamer element description; empty for the default output.

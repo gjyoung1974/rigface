@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include <sys/select.h>
 #include <unistd.h>
@@ -308,7 +309,7 @@ void QmxRadio::stop_iq()
 void QmxRadio::begin_tx(bool carrier)
 {
     hw_tx = false;                         // ours now, whoever keyed first
-    if (split_ && !has_ft_) {              // no FT command: move VFO A for the over
+    if (split_ && (!has_ft_ || !split_b_)) {   // no FT, or across bands: move VFO A for the over
         set("FA" + std::to_string(tx_freq.load()) + ";");
         tx_moved_ = true;
     }
@@ -592,7 +593,7 @@ void QmxRadio::session()
     set(std::string("FR0;FT0;Q91;") + (usb_tx_audio ? "SS0;" : ""));
     sent_freq = sent_tx_ = -1;
     sent_mode_.reset();
-    split_ = check_ft_ = tx_moved_ = false;
+    split_ = split_b_ = check_ft_ = tx_moved_ = false;
     need_lo_ = has_pl_ = has_ft_ = has_if_ = has_sr_ = true;
     sent_wpm_ = 0;
     if (start_at_radio && !std::exchange(started_, true))
@@ -619,18 +620,22 @@ void QmxRadio::session()
             t_set_ = now;
             need_lo_ = true;
         }
-        // split: VFO B holds the transmit frequency, FT1 transmits on it
+        // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
+        // within a band: FB on another band drags VFO A there too, so a split
+        // across bands moves VFO A for each over instead (as without FT).
         const int64_t tf = tx_freq;
         const bool split = tf != f;
-        if (split && tf != sent_tx_ && tx_state == TX_NONE) {
+        const bool use_b = split && qmx::same_band(f, tf);
+        if (use_b && tf != sent_tx_ && tx_state == TX_NONE) {
             set("FB" + std::to_string(tf) + ";");
             sent_tx_ = tf;
         }
-        if (split != split_ && tx_state == TX_NONE) {
-            if (has_ft_)
-                set(split ? "FT2;" : "FT0;");   // FT1 would receive on VFO B too
+        if ((split != split_ || use_b != split_b_) && tx_state == TX_NONE) {
+            if (has_ft_ && use_b != split_b_)
+                set(use_b ? "FT2;" : "FT0;");   // FT1 would receive on VFO B too
             split_ = split;
-            check_ft_ = split && has_ft_;
+            split_b_ = use_b;
+            check_ft_ = use_b && has_ft_;
         }
 
         const Mode m = mode_;

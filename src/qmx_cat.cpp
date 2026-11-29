@@ -36,6 +36,21 @@ std::optional<Status> parse_if(const std::string &b)
     return s;
 }
 
+bool same_band(int64_t a, int64_t b)
+{
+    // amateur band edges, Hz (as the front panel's band keys)
+    static const int64_t edges[][2] = {
+        {1'800'000, 2'000'000},   {3'500'000, 4'000'000},   {5'250'000, 5'450'000},
+        {7'000'000, 7'300'000},   {10'100'000, 10'150'000}, {14'000'000, 14'350'000},
+        {18'068'000, 18'168'000}, {21'000'000, 21'450'000}, {24'890'000, 24'990'000},
+        {28'000'000, 29'700'000}, {50'000'000, 54'000'000},
+    };
+    for (const auto &e : edges)
+        if (e[0] <= a && a <= e[1])
+            return e[0] <= b && b <= e[1];
+    return false;
+}
+
 std::string cw_text(const std::string &text)
 {
     static const std::string ok = "/?.,=+-'\"()[_<#>\\%!@:&$";

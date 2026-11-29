@@ -27,6 +27,11 @@ struct Status {
 /// The IF reply without its "IF"; nothing if it is not one.
 std::optional<Status> parse_if(const std::string &body);
 
+/// Both frequencies in the same amateur band. Split with FB only works within
+/// a band: an FB on another band moves VFO A to that band too (the radio's own
+/// band memory), whatever FT says. Firmware 1_04_009.
+bool same_band(int64_t a, int64_t b);
+
 constexpr size_t KY_BUFFER = 80;           // the radio's CW text buffer, characters
 
 /// Text the radio's keyer can send: upper case, CAT-safe, runs of spaces

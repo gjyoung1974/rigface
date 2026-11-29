@@ -1303,11 +1303,20 @@ void Panel::show_audio_settings()
         return;
     }
     Dialog d(this, "Audio devices");
+    // not the QMX's own card: see is_qmx_device()
+    auto not_qmx = [](std::vector<AudioDevice> v) {
+        std::erase_if(v, [](const AudioDevice &a) {
+            return is_qmx_device(a.name) || is_qmx_device(a.element);
+        });
+        return v;
+    };
     const std::string sink = !args.audio_sink.empty() ? args.audio_sink : cfg["audio_sink"].str();
-    auto out = std::make_shared<DeviceChoice>(audio_devices(false), sink, "System default");
+    auto out = std::make_shared<DeviceChoice>(not_qmx(audio_devices(false)),
+                                              is_qmx_device(sink) ? "" : sink, "System default");
     d.add("Speaker", out->widget, "Where received audio is played.");
-    auto in = std::make_shared<DeviceChoice>(audio_devices(true), cfg["audio_source"].str(),
-                                             "System default");
+    const std::string src = cfg["audio_source"].str();
+    auto in = std::make_shared<DeviceChoice>(not_qmx(audio_devices(true)),
+                                             is_qmx_device(src) ? "" : src, "System default");
     d.add("Microphone", in->widget,
           "What is transmitted in the voice modes; for WSJT-X and the like, "
           "the device that program plays into.");
