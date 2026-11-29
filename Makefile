@@ -184,7 +184,8 @@ $(BUILD)/fuzz:
 	mkdir -p $@
 
 # A real QMX on a dummy load: built here, run by hand (it transmits). The
-# front panel's own hardware test is tests/hw_gui.py.
+# front panel's own hardware test is tests/hw_gui.py, and tests/hw_hpsdr.py
+# for a Radioberry or other HPSDR radio.
 hwtest: $(BUILD)/hw_qmx
 	@echo "Built $<. It TRANSMITS: dummy load on, then run it; stages are listed in tests/hw_qmx.cpp"
 

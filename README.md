@@ -383,6 +383,9 @@ With a QMX on a **dummy load** (these transmit), `gmake hwtest` builds
 `build/hw_qmx`, which tests the driver against the radio, and
 `python3 tests/hw_gui.py` drives the real front panel through its rigctld
 port; the stages are listed at the top of `tests/hw_qmx.cpp`.
+`python3 tests/hw_hpsdr.py [address]` does the same for a Radioberry or other
+HPSDR radio (Linux or macOS; the address defaults to 127.0.0.1), and
+transmits too.
 
 ## iPad
 
