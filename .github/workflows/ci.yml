@@ -15,7 +15,8 @@
 #   security   the unit tests under the address and undefined-behaviour
 #              sanitizers, then the parsers of untrusted input fuzzed for a
 #              minute each (tests/fuzz/); CodeQL is in codeql.yml
-#   riscv64    the same in Debian trixie under QEMU, plus a riscv64 AppImage
+#   riscv64    (commented out for now) the same in Debian trixie under QEMU,
+#              plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
 #   release    on a v* tag: every .deb, AppImage, .dmg, the .ipa and the .apk,
@@ -271,56 +272,59 @@ jobs:
             build/gcc/fuzz/crash-*
           if-no-files-found: ignore
 
-  riscv64:
-    name: debian13 riscv64 (emulated)
-    # GitHub has no riscv64 runners: this runs in a riscv64 container under
-    # QEMU user emulation, several times slower than the native jobs.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: riscv64
-      - name: Build, test and package in a riscv64 container
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=; fi
-          docker run --rm --platform linux/riscv64 \
-            -e DEBIAN_FRONTEND=noninteractive -e VERSION="$VERSION" \
-            -e BUILD_DEPS="$BUILD_DEPS" \
-            -v "$PWD:/src" -w /src debian:trixie bash -euxc '
-              [ -n "$VERSION" ] || unset VERSION
-              apt-get update
-              apt-get install -y --no-install-recommends $BUILD_DEPS \
-                gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl glib-networking
-              git config --global --add safe.directory /src
-              make -j"$(nproc)"
-              file build/rigface | grep -q "RISC-V"
-              make test
-              make deb
-              cd build && for f in rigface_*.deb; do mv "$f" "${f%_*}_debian13_${f##*_}"; done
-              dpkg-deb -I rigface_*.deb
-              cd ..
-              make appimage
-              # The AppImage cannot be run under qemu-user (its magic bytes sit in
-              # the ELF header where binfmt_misc requires zeros): check its libraries.
-              unsquashfs -o "$(stat -c %s packaging/tools/uruntime-*-riscv64)" -d squashfs-root rigface-*.AppImage >/dev/null
-              if ldd squashfs-root/usr/bin/rigface | grep "not found"; then exit 1; fi
-              ldd squashfs-root/usr/bin/rigface | grep -E "squashfs-root/usr/(bin/\.\./)?lib/libgtk-4"
-              rm -rf squashfs-root
-            '
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rigface-deb-debian13-riscv64
-          path: build/rigface_*.deb
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rigface-appimage-riscv64
-          path: rigface-*.AppImage
-          if-no-files-found: error
+  # Off for now: under emulation it takes far longer than every other job, and
+  # a release waits for it. To bring it back, uncomment this and put riscv64
+  # back in the release job's needs.
+  # riscv64:
+  #   name: debian13 riscv64 (emulated)
+  #   # GitHub has no riscv64 runners: this runs in a riscv64 container under
+  #   # QEMU user emulation, several times slower than the native jobs.
+  #   runs-on: ubuntu-24.04
+  #   timeout-minutes: 120
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with:
+  #         fetch-depth: 0
+  #     - uses: docker/setup-qemu-action@v3
+  #       with:
+  #         platforms: riscv64
+  #     - name: Build, test and package in a riscv64 container
+  #       run: |
+  #         if [ "${GITHUB_REF_TYPE}" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=; fi
+  #         docker run --rm --platform linux/riscv64 \
+  #           -e DEBIAN_FRONTEND=noninteractive -e VERSION="$VERSION" \
+  #           -e BUILD_DEPS="$BUILD_DEPS" \
+  #           -v "$PWD:/src" -w /src debian:trixie bash -euxc '
+  #             [ -n "$VERSION" ] || unset VERSION
+  #             apt-get update
+  #             apt-get install -y --no-install-recommends $BUILD_DEPS \
+  #               gstreamer1.0-pipewire patchelf squashfs-tools librsvg2-bin curl glib-networking
+  #             git config --global --add safe.directory /src
+  #             make -j"$(nproc)"
+  #             file build/rigface | grep -q "RISC-V"
+  #             make test
+  #             make deb
+  #             cd build && for f in rigface_*.deb; do mv "$f" "${f%_*}_debian13_${f##*_}"; done
+  #             dpkg-deb -I rigface_*.deb
+  #             cd ..
+  #             make appimage
+  #             # The AppImage cannot be run under qemu-user (its magic bytes sit in
+  #             # the ELF header where binfmt_misc requires zeros): check its libraries.
+  #             unsquashfs -o "$(stat -c %s packaging/tools/uruntime-*-riscv64)" -d squashfs-root rigface-*.AppImage >/dev/null
+  #             if ldd squashfs-root/usr/bin/rigface | grep "not found"; then exit 1; fi
+  #             ldd squashfs-root/usr/bin/rigface | grep -E "squashfs-root/usr/(bin/\.\./)?lib/libgtk-4"
+  #             rm -rf squashfs-root
+  #           '
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: rigface-deb-debian13-riscv64
+  #         path: build/rigface_*.deb
+  #         if-no-files-found: error
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: rigface-appimage-riscv64
+  #         path: rigface-*.AppImage
+  #         if-no-files-found: error
 
   appimage:
     name: AppImage ${{ matrix.arch }}
@@ -416,7 +420,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, macos, ipad, android, riscv64, appimage, appimage-test]
+    needs: [build, macos, ipad, android, appimage, appimage-test]   # riscv64: off for now
     runs-on: ubuntu-24.04
     permissions:
       contents: write

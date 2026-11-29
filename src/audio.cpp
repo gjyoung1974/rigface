@@ -202,12 +202,6 @@ std::vector<AudioDevice> audio_devices(bool sources)
     return out;
 }
 
-bool is_qmx_device(const std::string &s)
-{
-    // "QMX Transceiver Analog Stereo", alsa_output.usb-QRP_Labs_QMX_Transceiver-02…
-    return s.find("QMX") != std::string::npos || s.find("QRP_Labs") != std::string::npos;
-}
-
 // ---- AudioOut ----------------------------------------------------------------
 
 AudioOut::AudioOut(const std::string &sink)
