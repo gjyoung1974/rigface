@@ -850,7 +850,7 @@ struct Dialog {
 
 struct SettingsForm {
     Panel *panel;
-    GtkWidget *win, *port, *usb_tx, *iq_swap, *cal, *mic;
+    GtkWidget *win, *port, *usb_tx, *start_radio, *iq_swap, *cal, *mic;
     GtkWidget *kport, *kmode, *kwpm, *kswap;
     std::vector<std::string> ports;        // what each line of the port list stands for
     std::vector<std::string> kports;       // ... and of the CW key's
@@ -862,6 +862,7 @@ struct SettingsForm {
         const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(port));
         s.port = at < ports.size() ? ports[at] : "";
         s.usb_tx_audio = gtk_switch_get_active(GTK_SWITCH(usb_tx));
+        s.start_at_radio = gtk_switch_get_active(GTK_SWITCH(start_radio));
         s.iq_swap = gtk_switch_get_active(GTK_SWITCH(iq_swap));
         s.smeter_cal = gtk_spin_button_get_value(GTK_SPIN_BUTTON(cal));
         s.mic_gain = gtk_spin_button_get_value(GTK_SPIN_BUTTON(mic));
@@ -921,6 +922,12 @@ void Panel::show_qmx_settings()
     d.add("Transmit computer audio", form->usb_tx,
           "On: voice comes from this computer's microphone over USB. "
           "Off: the radio uses its own microphone setting.");
+
+    form->start_radio = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(form->start_radio), now.start_at_radio);
+    d.add("Start on the radio's frequency", form->start_radio,
+          "On: connecting takes the band, frequency and mode the radio is on. "
+          "Off: the radio is moved to where this panel was last used.");
 
     form->mic = gtk_spin_button_new_with_range(0.5, 20.0, 0.5);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(form->mic), now.mic_gain);
