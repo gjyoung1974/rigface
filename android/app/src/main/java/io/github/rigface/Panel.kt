@@ -321,6 +321,7 @@ object Panel {
     external fun press(key: String): Boolean
     external fun sendCwMemory(n: Int)
     external fun stopCw()
+    external fun logQmxMenu()
     external fun cycleWpm()
     external fun resetSwr()
 

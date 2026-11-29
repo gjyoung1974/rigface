@@ -60,6 +60,9 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("demo", false)) {
             Panel.startDemo()
         }
+        if (intent.getBooleanExtra("menu", false)) {
+            Panel.logQmxMenu()             // the QMX's settings, into the log
+        }
         // a QMX was plugged in and Android brought it here: use it, unless a radio is playing
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && !Panel.meters.live) {
             Panel.connect("qmx")

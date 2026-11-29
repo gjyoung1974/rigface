@@ -9,8 +9,10 @@
 #include <memory>
 
 #include <android/bitmap.h>
+#include <android/log.h>
 
 #include "core.h"
+#include "qmx.h"
 #include "jni_util.h"
 #include "scope_model.h"
 
@@ -331,6 +333,32 @@ CONTROL(swapVfo, swap_vfo())
 CONTROL(copyVfo, copy_vfo())
 CONTROL(toggleSplit, toggle_split())
 CONTROL(stopCw, stop_cw())
+
+/// The QMX's whole configuration menu, into the log (`adb logcat -s rigface`):
+/// for finding out why a radio does what it does (`am start ... --ez menu true`).
+PANEL(void, logQmxMenu)
+{
+    if (!g)
+        return;
+    // what the session has set, which the menu (the saved settings) does not show
+    if (const std::shared_ptr<QmxRadio> q = g->qmx_radio())
+        q->post([](QmxRadio::Cat &cat) {
+            for (const char *cmd : {"SS", "Q9", "MD", "TQ"})
+                __android_log_print(ANDROID_LOG_INFO, "rigface", "menu: %s; -> %s", cmd,
+                                    cat.query(cmd).value_or("(no answer)").c_str());
+            return false;
+        });
+    g->read_qmx_menu([](bool ok) {
+        if (!ok || !g) {
+            __android_log_print(ANDROID_LOG_INFO, "rigface", "menu: the QMX's menu could not be read");
+            return;
+        }
+        for (const qmx::MenuItem &m : g->qmx_menu)
+            __android_log_print(ANDROID_LOG_INFO, "rigface", "menu: %*s%s%s%s", m.depth * 2, "", m.name.c_str(),
+                                m.has_value() ? " = " : "", m.has_value() ? m.value.c_str() : "");
+        __android_log_print(ANDROID_LOG_INFO, "rigface", "menu: end");
+    });
+}
 CONTROL(cycleWpm, cycle_wpm())
 CONTROL(resetSwr, reset_swr())
 

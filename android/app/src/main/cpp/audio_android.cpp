@@ -9,15 +9,17 @@
 // speaker, headphones and microphone are asked for by name
 // (Platform.audioDevice).
 //
-// Unlike iPadOS, Android opens each stream on its own device, so the radio's
-// I/Q keeps coming while the microphone is open.
+// Android opens each stream on a device of its own, but not two inputs at
+// once: see MicIn and IQIn below.
 #include "audio.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
 #include <aaudio/AAudio.h>
+#include <android/log.h>
 
 #include "jni_util.h"
 
@@ -55,6 +57,11 @@ struct Ring {
 
 constexpr size_t PRIME = AUDIO_RATE / 25;          // 40 ms queued before playing (again)
 constexpr size_t TOO_MUCH = AUDIO_RATE / 8;        // more than 125 ms queued: drop a block
+// Transmit audio comes from the microphone in bigger, less regular pieces
+// than the receiver's from the radio, and nobody hears its delay: queue more,
+// so that it is not chopped up.
+constexpr size_t PRIME_TX = AUDIO_RATE / 10;       // 100 ms
+constexpr size_t TOO_MUCH_TX = AUDIO_RATE * 3 / 10;   // 300 ms
 
 /// Counts the times sound devices came or went (headphones, the radio).
 std::atomic<int> routes{0};
@@ -81,6 +88,17 @@ void need_permission()
         throw AudioError("allow Rigface to record audio, then try again");
 }
 
+/// Android turns what is played into the radio's sound card down by its
+/// media volume, like music into headphones: at a third of the slider the
+/// radio got the voice 33 dB down and put out milliwatts. Full volume for
+/// as long as the transmit audio is open, then back to what it was.
+void radio_volume(bool full)
+{
+    env()->CallStaticVoidMethod(android::platform(), android::platform_method("radioVolume", "(Z)V"),
+                                jboolean(full));
+    android::threw();
+}
+
 void on_error(AAudioStream *, void *user, aaudio_result_t)
 {
     static_cast<std::atomic<bool> *>(user)->store(true);
@@ -88,7 +106,15 @@ void on_error(AAudioStream *, void *user, aaudio_result_t)
 
 /// A started stream of 48 kHz float samples, or null and why. `lost` is set
 /// when its device goes.
-AAudioStream *open(bool input, int device_id, int channels, aaudio_input_preset_t preset,
+///
+/// `fast` asks for low latency, which Android gives through its MMAP path
+/// where it can. A phone has one such path each way, so only the two streams
+/// that are always open may be fast: the speaker and the radio's I/Q. Asking
+/// for a second one fails over to the ordinary path, but on a Pixel the
+/// attempt alone takes the path from the stream that had it, which then
+/// reads silence for good: the microphone, opened to transmit, left the
+/// receiver deaf (a flat scope at -220 dBm) until the radio was connected again.
+AAudioStream *open(bool input, bool fast, int device_id, int channels, aaudio_input_preset_t preset,
                    AAudioStream_dataCallback on_data, void *user, std::atomic<bool> *lost, std::string &why)
 {
     AAudioStreamBuilder *b = nullptr;
@@ -100,7 +126,8 @@ AAudioStream *open(bool input, int device_id, int channels, aaudio_input_preset_
     AAudioStreamBuilder_setSampleRate(b, AUDIO_RATE);
     AAudioStreamBuilder_setChannelCount(b, channels);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setPerformanceMode(b, fast ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+                                                   : AAUDIO_PERFORMANCE_MODE_NONE);
     if (device_id > 0)
         AAudioStreamBuilder_setDeviceId(b, device_id);
     if (input)
@@ -140,8 +167,12 @@ void shut(AAudioStream *&s)
 
 struct Out {
     bool radio = false;                    // plays into a radio's sound card
+    size_t prime = PRIME, too_much = TOO_MUCH;
     Ring ring{AUDIO_RATE};
     std::atomic<bool> primed{false};
+    std::atomic<int> gaps{0}, dropped{0};  // times it ran dry while playing; blocks not queued
+    std::atomic<long> played{0};           // samples that reached the sound card
+    std::atomic<float> peak{0.0f};         // the loudest sample queued
     std::atomic<bool> lost{false};
     std::mutex lock;                       // the rest: write() and close() may be different threads
     AAudioStream *stream = nullptr;
@@ -156,11 +187,14 @@ struct Out {
         float *dst = static_cast<float *>(data);
         size_t got = 0;
         // after running dry, wait for a little to queue up: one gap, not many
-        if (o->primed || o->ring.queued() >= PRIME) {
+        if (o->primed || o->ring.queued() >= o->prime) {
             o->primed = true;
             got = o->ring.read(dst, size_t(frames));
-            if (got < size_t(frames))
+            o->played += long(got);
+            if (got < size_t(frames)) {
                 o->primed = false;
+                ++o->gaps;
+            }
         }
         if (got < size_t(frames))
             std::memset(dst + got, 0, (size_t(frames) - got) * sizeof(float));
@@ -178,7 +212,10 @@ struct Out {
             return false;
         }
         primed = false;
-        stream = open(false, device_id, 1, AAUDIO_INPUT_PRESET_GENERIC, play, this, &lost, why);
+        // the radio's is open only while transmitting: not fast (see open())
+        stream = open(false, !radio, device_id, 1, AAUDIO_INPUT_PRESET_GENERIC, play, this, &lost, why);
+        if (stream && radio)
+            radio_volume(true);
         return stream != nullptr;
     }
 
@@ -214,6 +251,10 @@ AudioOut::AudioOut(const std::string &sink)
 {
     auto *o = new Out;
     o->radio = sink == "usb";
+    if (o->radio) {
+        o->prime = PRIME_TX;
+        o->too_much = TOO_MUCH_TX;
+    }
     std::string why;
     if (!o->start(why)) {
         delete o;
@@ -240,8 +281,16 @@ void AudioOut::write(const float *samples, size_t n)
     }
     // If the sound card runs slower than the radio, drop a block rather
     // than let latency build up.
-    if (o->ring.queued() > TOO_MUCH)
+    if (o->radio) {
+        float peak = o->peak;
+        for (size_t i = 0; i < n; ++i)
+            peak = std::max(peak, std::fabs(samples[i]));
+        o->peak = peak;
+    }
+    if (o->ring.queued() > o->too_much) {
+        ++o->dropped;
         return;
+    }
     o->ring.write(samples, n);
 }
 
@@ -251,25 +300,117 @@ void AudioOut::close()
     if (!o)
         return;
     std::lock_guard<std::mutex> g(o->lock);
+    if (o->radio && !o->closed) {          // how the over's audio went, for `adb logcat -s rigface`
+        __android_log_print(ANDROID_LOG_INFO, "rigface",
+                            "transmit audio: %.1f s to the radio, peak %.2f of full scale, ran dry %d times, "
+                            "dropped %d blocks",
+                            double(o->played.load()) / AUDIO_RATE, double(o->peak.load()), o->gaps.load(),
+                            o->dropped.load());
+        radio_volume(false);
+    }
     o->closed = true;
     shut(o->stream);
 }
 
-// ---- MicIn -------------------------------------------------------------------
+// ---- MicIn and IQIn ----------------------------------------------------------
+//
+// One input at a time. Android lets each stream name its device, and says
+// that it opened the microphone, but a Pixel's sound hardware records from
+// one device only: with the radio's I/Q being read, a stream on "the
+// microphone" was given the radio's sound card too, and the radio's own I/Q
+// went out as the voice. So the input is shared out as on the iPad
+// (ios/Platform/audio_ios.mm): receiving, it is the radio's sound card;
+// sending voice, it is lent to the microphone, and the receiver is given
+// silence meanwhile (the radio is still there, and the panel hears nothing
+// while it transmits anyway).
 
 namespace {
+
+struct Iq {
+    AAudioStream *stream = nullptr;
+    std::atomic<bool> lost{false};
+    IQIn::Callback callback;
+
+    static aaudio_data_callback_result_t record(AAudioStream *, void *user, void *data, int32_t frames)
+    {
+        const float *in = static_cast<const float *>(data);
+        std::vector<cfloat> out(static_cast<size_t>(frames));
+        for (size_t k = 0; k < out.size(); ++k)
+            out[k] = cfloat(in[2 * k], in[2 * k + 1]);
+        static_cast<Iq *>(user)->callback(std::move(out));
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    /// False and why if the radio's sound card cannot be read now.
+    bool start(std::string &why)
+    {
+        shut(stream);
+        const int id = device(RADIO_IN);
+        if (id < 0) {
+            why = "Android has no USB sound card: the QMX's is not there";
+            return false;
+        }
+        // "unprocessed": no gain control, noise suppression or echo cancelling on the I/Q
+        stream = open(true, true, id, 2, AAUDIO_INPUT_PRESET_UNPROCESSED, record, this, &lost, why);
+        return stream != nullptr;
+    }
+};
 
 struct Mic {
     AAudioStream *stream = nullptr;
     std::atomic<bool> lost{false};
     MicIn::Callback callback;
 
-    static aaudio_data_callback_result_t record(AAudioStream *, void *user, void *data, int32_t frames)
-    {
-        static_cast<Mic *>(user)->callback(static_cast<const float *>(data), size_t(frames));
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    }
+    // "Voice recognition" is level too, by Android's rules: 90 dB SPL comes
+    // out 22 dB under full scale, so speech at arm's length peaks near 0.01
+    // (measured on a Pixel 10a: 0.0125), where a desktop's microphone gives
+    // ten times that. Brought up here, so that the microphone gain setting
+    // means the same on every platform; the transmitter's ALC has the peaks.
+    static constexpr float PREAMP = 16.0f; // 24 dB
+
+    static aaudio_data_callback_result_t record(AAudioStream *, void *user, void *data, int32_t frames);
 };
+
+/// Who has the input. `lock` is held by the microphone's thread for each
+/// block, so nothing slow is done under it but opening and closing streams.
+struct Input {
+    std::mutex lock;
+    Iq *iq = nullptr;                      // the radio's I/Q, wanted
+    bool lent = false;                     // ... but the microphone has the input
+};
+
+Input &input()
+{
+    static Input i;
+    return i;
+}
+
+/// The microphone is done: the input is the radio's again. If its sound card
+/// will not start, the radio finds out (IQIn::error) and tries again itself.
+void give_back()
+{
+    Input &in = input();
+    std::lock_guard<std::mutex> g(in.lock);
+    if (!in.lent)
+        return;
+    in.lent = false;
+    std::string why;
+    if (in.iq && !in.iq->start(why))
+        in.iq->lost = true;
+}
+
+aaudio_data_callback_result_t Mic::record(AAudioStream *, void *user, void *data, int32_t frames)
+{
+    float *s = static_cast<float *>(data);
+    for (int32_t i = 0; i < frames; ++i)
+        s[i] *= PREAMP;
+    static_cast<Mic *>(user)->callback(s, size_t(frames));
+    Input &in = input();
+    std::lock_guard<std::mutex> g(in.lock);
+    if (in.iq && in.lent)                  // the receiver's share of the time: silence
+        in.iq->callback(std::vector<cfloat>(size_t(frames)));
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
 
 }  // namespace
 
@@ -291,11 +432,20 @@ void MicIn::start()
     auto *m = new Mic;
     m->callback = callback_;
     std::string why;
-    // "voice recognition": the microphone without Android's own gain control
-    m->stream = open(true, device(MICROPHONE), 1, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, Mic::record, m,
+    Input &in = input();
+    {
+        std::lock_guard<std::mutex> g(in.lock);
+        if (in.iq)
+            shut(in.iq->stream);           // the input is the microphone's now
+        in.lent = true;
+    }
+    // "voice recognition": the microphone without Android's own gain control.
+    // Not fast: see open().
+    m->stream = open(true, false, device(MICROPHONE), 1, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, Mic::record, m,
                      &m->lost, why);
     if (!m->stream) {
         delete m;
+        give_back();
         throw AudioError("microphone: " + why);
     }
     pipe_ = reinterpret_cast<GstElement *>(m);
@@ -307,49 +457,24 @@ void MicIn::stop()
     if (!m)
         return;
     pipe_ = nullptr;
-    shut(m->stream);
+    shut(m->stream);                       // its thread is done with input() after this
     delete m;
+    give_back();
 }
-
-// ---- IQIn --------------------------------------------------------------------
-//
-// The QMX's sound card in I/Q mode: I on the left, Q on the right.
-
-namespace {
-
-struct Iq {
-    AAudioStream *stream = nullptr;
-    std::atomic<bool> lost{false};
-    IQIn::Callback callback;
-
-    static aaudio_data_callback_result_t record(AAudioStream *, void *user, void *data, int32_t frames)
-    {
-        const float *in = static_cast<const float *>(data);
-        std::vector<cfloat> out(static_cast<size_t>(frames));
-        for (size_t k = 0; k < out.size(); ++k)
-            out[k] = cfloat(in[2 * k], in[2 * k + 1]);
-        static_cast<Iq *>(user)->callback(std::move(out));
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    }
-};
-
-}  // namespace
 
 IQIn::IQIn(const std::string &, Callback callback) : callback_(std::move(callback))
 {
     need_permission();
-    const int id = device(RADIO_IN);
-    if (id < 0)
-        throw AudioError("Android has no USB sound card: the QMX's is not there");
     auto *q = new Iq;
     q->callback = callback_;
+    Input &in = input();
+    std::lock_guard<std::mutex> g(in.lock);
     std::string why;
-    // "unprocessed": no gain control, noise suppression or echo cancelling on the I/Q
-    q->stream = open(true, id, 2, AAUDIO_INPUT_PRESET_UNPROCESSED, Iq::record, q, &q->lost, why);
-    if (!q->stream) {
+    if (!in.lent && !q->start(why)) {      // lent: it starts when the microphone is done
         delete q;
         throw AudioError(why);
     }
+    in.iq = q;
     pipe_ = reinterpret_cast<GstElement *>(q);
 }
 
@@ -370,6 +495,12 @@ void IQIn::close()
     if (!q)
         return;
     pipe_ = nullptr;
+    Input &in = input();
+    {
+        std::lock_guard<std::mutex> g(in.lock);
+        if (in.iq == q)
+            in.iq = nullptr;
+    }
     shut(q->stream);
     delete q;
 }
