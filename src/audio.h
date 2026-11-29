@@ -33,7 +33,14 @@ std::vector<AudioDevice> audio_devices(bool sources);
 /// microphone: its capture is the I/Q the panel already reads, and its playback
 /// is the radio's transmit audio, which in DIGI keys the transmitter by itself
 /// (received audio played there goes straight back out on the air).
-bool is_qmx_device(const std::string &name_or_element);
+/// Inline: the phone and tablet apps have their own audio in place of
+/// audio.cpp, and core.cpp asks this on all of them.
+inline bool is_qmx_device(const std::string &name_or_element)
+{
+    // "QMX Transceiver Analog Stereo", alsa_output.usb-QRP_Labs_QMX_Transceiver-02…
+    return name_or_element.find("QMX") != std::string::npos
+        || name_or_element.find("QRP_Labs") != std::string::npos;
+}
 
 class AudioOut {
 public:
