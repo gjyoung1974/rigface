@@ -82,6 +82,10 @@ int main()
     check("IF too short refused", !parse_if("00007074000     +0200"));
     check("IF garbage refused", !parse_if("0000707400x     +02001000012001000 "));
 
+    // a column count too long for an int once threw out of the radio's thread
+    const std::optional<MenuItem> huge = parse_menu_item("0|0|Band config.[99999999999999999999]");
+    check("menu item with an impossible column count", huge && huge->columns == 0);
+
     // ---- CW text
     check("cw text upper case, spaces folded", cw_text("  cq  pota de\tk1abc  ") == "CQ POTA DE K1ABC");
     check("cw text drops ; and CR", cw_text("5nn;tu\r") == "5NNTU");

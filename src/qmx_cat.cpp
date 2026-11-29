@@ -158,7 +158,8 @@ std::optional<MenuItem> parse_menu_item(const std::string &body)
     // a grid page says how many columns it has: "Band config.[16]"
     const size_t open = it.name.rfind('[');
     if (!it.name.empty() && it.name.back() == ']' && open != std::string::npos
-        && digits(it.name, open + 1, it.name.size() - open - 2) && it.name.size() - open > 2) {
+        && digits(it.name, open + 1, it.name.size() - open - 2) && it.name.size() - open > 2
+        && it.name.size() - open <= 6) {   // four digits at most: stoi throws on what does not fit
         it.columns = std::stoi(it.name.substr(open + 1, it.name.size() - open - 2));
         it.name.erase(open);
     }

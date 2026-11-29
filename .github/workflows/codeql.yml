@@ -1,0 +1,53 @@
+# CodeQL static analysis: the C++ (as the desktop build compiles it), the
+# Python of tests/ and packaging/, and these workflows. Results are under
+# Security > Code scanning. The Swift, Kotlin and JNI sources of ios/ and
+# android/ are not analysed here.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 5 * * 1'                   # Mondays: new queries find things in old code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: CodeQL ${{ matrix.language }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write               # to upload the results
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: c-cpp, build-mode: manual }
+          - { language: python, build-mode: none }
+          - { language: actions, build-mode: none }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+      - name: Build
+        if: matrix.build-mode == 'manual'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
+          make -j"$(nproc)"
+          make test
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}

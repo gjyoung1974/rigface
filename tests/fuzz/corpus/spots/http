@@ -1,0 +1,5 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 96
+
+[{"activator": "K4SWL", "frequency": "14062", "mode": "CW", "reference": "US-1234", "name": "Park", "spotTime": "2026-11-28T11:50:00"}]

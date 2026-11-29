@@ -85,6 +85,10 @@ int main()
     expect(s, "\\get_freq\n", "7074000\n");
     expect(s, "F 99999999999\n", "RPRT -1\n");
     expect(s, "F banana\n", "RPRT -1\n");
+    expect(s, "F 1e300\n", "RPRT -1\n");
+    expect(s, "F nan\n", "RPRT -1\n");
+    expect(s, "M USB 1e300\n", "RPRT -1\n");
+    check("frequency unchanged by nonsense", rig.f == 7'074'000);
     expect(s, "F\n", "RPRT -1\n");
 
     expect(s, "m\n", "LSB\n2400\n");

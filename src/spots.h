@@ -16,6 +16,9 @@ constexpr const char *POTA_HOST = "api.pota.app";
 constexpr const char *POTA_PATH = "/spot/activator";
 constexpr int POTA_POLL_S = 60;
 
+/// No spot is taken to be above this (Hz): a spot's frequency is tuned to.
+constexpr double MAX_FREQ = 300e9;
+
 struct Spot {
     double freq = 0;               // Hz
     std::string call;

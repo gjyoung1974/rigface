@@ -39,8 +39,12 @@ std::string trim(const std::string &s)
 int64_t parse_iso(const std::string &t)
 {
     std::tm tm{};
-    if (std::sscanf(t.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
+    if (std::sscanf(t.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
                     &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6)
+        return 0;
+    if (tm.tm_year < 1970 || tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31
+        || tm.tm_hour < 0 || tm.tm_hour > 23 || tm.tm_min < 0 || tm.tm_min > 59 || tm.tm_sec < 0
+        || tm.tm_sec > 60)
         return 0;
     tm.tm_year -= 1900;
     tm.tm_mon -= 1;
@@ -135,7 +139,8 @@ std::vector<Spot> parse_pota(const std::string &json)
         const std::optional<double> khz = number(e.get("frequency"));
         Spot s;
         s.call = upper(trim(e.get("activator").str()));
-        if (!khz || *khz <= 0 || !plausible_call(s.call))
+        // not NaN, and not beyond what can be tuned to
+        if (!khz || !(*khz > 0 && *khz * 1000.0 <= MAX_FREQ) || !plausible_call(s.call))
             continue;
         s.freq = std::round(*khz * 1000.0);
         s.mode_text = upper(trim(e.get("mode").str()));
@@ -157,14 +162,16 @@ std::optional<Spot> parse_cluster(const std::string &line, int64_t now)
         std::regex::icase);
     std::smatch m;
     const std::string l = trim(line);
-    if (!std::regex_match(l, m, re))
+    // a spot is 75 characters or so; a regex match over a very long line can
+    // run the stack out (libstdc++ recurses for each character)
+    if (l.size() > 512 || !std::regex_match(l, m, re))
         return std::nullopt;
     Spot s;
     s.spotter = upper(m[1].str());
     s.freq = std::round(std::strtod(m[2].str().c_str(), nullptr) * 1000.0);
     s.call = upper(m[3].str());
     s.text = trim(m[4].str());
-    if (s.freq < 100e3 || !plausible_call(s.call))
+    if (!(s.freq >= 100e3 && s.freq <= MAX_FREQ) || !plausible_call(s.call))
         return std::nullopt;
     s.mode = mode_of(s.text, s.freq);
     if (s.mode) {                          // the word the spotter used
@@ -216,7 +223,7 @@ std::optional<std::string> http_body(const std::string &response, std::string *e
         pos = eol + 2;
         if (n == 0)
             return out;
-        if (pos + n > body.size())
+        if (n > body.size() - pos)         // not pos + n, which a huge n wraps around
             return fail("truncated chunked body");
         out.append(body, pos, n);
         pos += n + 2;                      // the chunk and its CRLF

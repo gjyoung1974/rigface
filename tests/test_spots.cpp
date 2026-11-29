@@ -90,6 +90,32 @@ void test_http()
     b = http_body("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nshort", &err);
     check("HTTP: truncated chunk", !b);
     check("HTTP: not HTTP", !http_body("SSH-2.0\r\n\r\n", &err));
+    // a chunk size that wraps the position back to its own line once looped
+    // for ever, the body growing each time round
+    b = http_body("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\nffffffffffffffec\r\n{}]", &err);
+    check("HTTP: a chunk size near 2^64", !b);
+}
+
+// What a hostile or broken feed could send: found by make fuzz or by reading.
+void test_hostile()
+{
+    check("cluster: an impossible frequency",
+          !parse_cluster("DX de W3LPL: 99999999999999999999999999999999.0 JA1ABC CW 1154Z", NOON));
+    check("cluster: a very long line",
+          !parse_cluster("DX de W3LPL: 14025.0 JA1ABC " + std::string(100000, 'x') + " 1154Z", NOON));
+    auto ok = parse_cluster("DX de W3LPL: 10368100.0 JA1ABC 3 cm", NOON);
+    check("cluster: 10 GHz is a frequency", ok && ok->freq == 10'368'100'000.0);
+
+    auto got = parse_pota(R"([{"activator": "K4SWL", "frequency": "nan"},
+                              {"activator": "K4SWL", "frequency": "inf"},
+                              {"activator": "K4SWL", "frequency": 1e300},
+                              {"activator": "K4SWL", "frequency": 123456789012345678901234567890},
+                              {"activator": "K4SWL", "frequency": "14062",
+                               "spotTime": "-2147483648-01-01T00:00:00"},
+                              {"activator": "K4SWL", "frequency": "7031",
+                               "spotTime": "2026-99-99T99:99:99"}])");
+    check("POTA: NaN, infinite and impossible frequencies skipped", got.size() == 2);
+    check("POTA: an impossible time is no time", got.size() == 2 && got[0].time == 0 && got[1].time == 0);
 }
 
 void test_merge()
@@ -136,6 +162,7 @@ int main()
     test_cluster();
     test_pota();
     test_http();
+    test_hostile();
     test_merge();
     test_host_port();
     std::printf(failures ? "FAILED: %d check(s)\n" : "spot tests passed\n", failures);

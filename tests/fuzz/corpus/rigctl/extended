@@ -1,0 +1,10 @@
++f
+;m
+|\get_vfo
+,l STRENGTH
++\set_freq 7074000
++M CW 500
+\get_info
+\get_powerstat
+\get_lock_mode
+\set_lock_mode 0

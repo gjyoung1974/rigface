@@ -6,6 +6,9 @@
 #   make test       the rigctld, DSP, keyer, QMX CAT and spot tests, and that the shared
 #                   operating logic builds without GTK; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
+#   make sanitize   make test again, built with the address and undefined-behaviour sanitizers
+#   make fuzz       the parsers of untrusted input (rigctld port, DX cluster, POTA feed, QMX
+#                   replies, JSON) fed mutated input under the sanitizers; see tests/fuzz/
 #   make hwtest     build/hw_qmx, which tests a real QMX and TRANSMITS (macOS; see tests/hw_qmx.cpp)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
 #   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
@@ -129,6 +132,57 @@ test: $(BUILD)/core_portable.stamp $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUIL
 check: test $(BUILD)/smoke_gui
 	$(BUILD)/smoke_gui
 
+# ---- security testing --------------------------------------------------------
+# Memory errors and undefined behaviour stop the program where they happen.
+SAN := -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer
+
+# The unit tests once more, in their own directory so the normal build stays as it is.
+sanitize:
+	$(MAKE) test BUILD=$(BUILD)/san CXXFLAGS="-O1 -g $(SAN)"
+
+# One harness for each kind of input that comes from outside the program
+# (tests/fuzz/fuzz_<name>.cpp), with the sources it needs.
+FUZZ_rigctl  := src/rigctl.cpp src/radio.cpp
+FUZZ_json    := src/json.cpp
+FUZZ_spots   := src/spots.cpp src/json.cpp src/radio.cpp
+FUZZ_qmx_cat := src/qmx_cat.cpp
+FUZZ_NAMES   := rigctl json spots qmx_cat
+FUZZ_BINS    := $(FUZZ_NAMES:%=$(BUILD)/fuzz/fuzz_%)
+
+# standalone: tests/fuzz/standalone.cpp replays the corpus and mutates it at
+#             random; any compiler. FUZZ_RUNS mutations for each harness.
+# libfuzzer:  coverage-guided, for FUZZ_TIME seconds each; needs a clang that
+#             has libFuzzer (not Apple's): make fuzz CXX=clang++ FUZZ_ENGINE=libfuzzer
+FUZZ_ENGINE ?= standalone
+FUZZ_RUNS   ?= 200000
+FUZZ_TIME   ?= 60
+ifeq ($(FUZZ_ENGINE),libfuzzer)
+  FUZZ_DRIVER :=
+  FUZZ_SAN    := -fsanitize=fuzzer $(SAN)
+  # what it finds worth keeping goes to build/, the seeds are only read
+  fuzz_run = mkdir -p $(BUILD)/fuzz/corpus/$(1) && cd $(BUILD)/fuzz && \
+             ./fuzz_$(1) -max_total_time=$(FUZZ_TIME) -timeout=10 -rss_limit_mb=2048 -max_len=16384 \
+               -print_final_stats=1 corpus/$(1) $(CURDIR)/tests/fuzz/corpus/$(1)
+else
+  FUZZ_DRIVER := tests/fuzz/standalone.cpp
+  FUZZ_SAN    := $(SAN)
+  fuzz_run = cd $(BUILD)/fuzz && ./fuzz_$(1) -runs=$(FUZZ_RUNS) -timeout=10 $(CURDIR)/tests/fuzz/corpus/$(1)
+endif
+
+define FUZZ_RULE
+$(BUILD)/fuzz/fuzz_$(1): tests/fuzz/fuzz_$(1).cpp $$(FUZZ_$(1)) $(FUZZ_DRIVER) tests/fuzz/fuzz.h $(wildcard src/*.h) | $(BUILD)/fuzz
+	$$(CXX) $$(STD) $$(WARN) -O1 -g $$(FUZZ_SAN) $$(CPPFLAGS) -Isrc -o $$@ tests/fuzz/fuzz_$(1).cpp $$(FUZZ_$(1)) $(FUZZ_DRIVER) -lm
+endef
+$(foreach f,$(FUZZ_NAMES),$(eval $(call FUZZ_RULE,$(f))))
+
+# A failing input is left in build/fuzz/ as crash-*; run it again with
+#   build/fuzz/fuzz_<name> build/fuzz/crash-<...>
+fuzz: $(FUZZ_BINS)
+	@set -e; for f in $(FUZZ_NAMES); do echo "== fuzz_$$f"; ( $(call fuzz_run,$$f) ); done
+
+$(BUILD)/fuzz:
+	mkdir -p $@
+
 # A real QMX on a dummy load: built here, run by hand (it transmits). The
 # front panel's own hardware test is tests/hw_gui.py.
 hwtest: $(BUILD)/hw_qmx
@@ -178,5 +232,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check hwtest install uninstall deb appimage app dmg ipa apk clean
+.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg ipa apk clean
 -include $(wildcard $(BUILD)/*.d)
