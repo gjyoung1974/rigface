@@ -172,6 +172,10 @@ public:
     // Settings; safe to change from another thread while process() runs.
     std::atomic<Agc> agc{Agc::MID};
     std::atomic<float> volume{0.3f};
+    /// Also keep each block at a fixed level, whatever the volume, in `line`:
+    /// what a program decoding the audio is given.
+    std::atomic<bool> line_out{false};
+    std::vector<float> line;                // the block process() last returned (DSP thread)
     std::atomic<bool> iq_swap{false};
     std::atomic<double> offset{0.0};        // Hz from the centre of the I/Q to the tuned frequency
     std::atomic<int> nb{0};                 // noise blanker level, 0 = off, 1..3

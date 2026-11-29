@@ -61,6 +61,7 @@ private:
     Rig &rig_;
     std::string buf_;
     bool quit_ = false;
+    int tx_vfo_ = -1;                      // the VFO named for transmit by S 1 ...; -1: none
 };
 
 /// Hamlib's name for a mode, and the reverse (accepting PKTLSB, CWR and the like;

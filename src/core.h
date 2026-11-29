@@ -288,6 +288,14 @@ public:
     // ---- speaker and microphone (audio_sink / audio_source)
     /// Store them and reopen the speaker and microphone with them.
     void apply_audio_settings(const std::string &sink, const std::string &source);
+    /// Sound devices of the panel's own for WSJT-X and the like (digi_audio; Linux
+    /// with PipeWire): "Rigface receive" to record from, which carries the
+    /// received audio at a fixed level beside the speaker, and "Rigface transmit"
+    /// to play into, which is what DIGI transmits in place of the microphone.
+    /// They exist while the panel runs.
+    void set_digi_audio(bool on);
+    static bool digi_audio_possible();
+    std::string digi_audio_error;          // why they are not there, if asked for
 
     // ---- spots: POTA and a DX cluster, flags on the scope
     /// (Re)start the feeds as the settings say (spots_pota, spots_cluster).
@@ -359,6 +367,9 @@ public:
     dsp::Receiver rx;
     std::unique_ptr<AudioOut> audio;       // replaced only under audio_lock_
     std::unique_ptr<MicIn> mic;
+    std::unique_ptr<AudioOut> digi_out_;   // "Rigface receive"; replaced only under audio_lock_
+    std::unique_ptr<MicIn> digi_mic_;      // "Rigface transmit"
+    int loopbacks_[2] = {0, 0};            // the pw-loopback processes that make them
 
 protected:
     // ---- what a front end draws. Each is called on the main thread.
@@ -410,6 +421,8 @@ private:
     void on_mic(const float *samples, size_t n);               // audio thread
     void stop_sim();
     void open_audio();
+    void start_digi_audio();
+    void stop_digi_audio();
     void read_tx_meter(const std::shared_ptr<Radio> &r);      // DRV / ALC and TX monitor
     void follow_band_gain();               // RF gain to the band's own
 

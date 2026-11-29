@@ -12,6 +12,7 @@ namespace {
 constexpr int CH_TAPS = 1025;
 constexpr size_t FIR_FFT = 4096;            // block length of the FFT convolution
 constexpr double AGC_TARGET = 0.25;
+constexpr double LINE_VOLUME = 0.3;        // Receiver::line: a normal listening level
 constexpr double AGC_MAXGAIN = 1e5;
 constexpr double TWO_PI = 2.0 * M_PI;
 
@@ -615,8 +616,10 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
     level_dbfs = db > level ? db : level + 0.15 * (db - level);
 
     const double vol = volume;
+    const bool keep_line = line_out;
     std::vector<float> a(k);
     if (mode == Mode::FM) {
+        line.assign(keep_line ? k : 0, 0.0f);
         const double scale = FS / (TWO_PI * 5000.0);
         cfloat last = fm_last_;
         for (size_t i = 0; i < k; ++i) {
@@ -627,6 +630,8 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
             const double out = 0.25 * std::atan2(im, re) * scale + fm_lp_;   // one-pole de-emphasis
             fm_lp_ = 0.75 * out;
             a[i] = clip1(out * 0.5 * vol);
+            if (keep_line)
+                line[i] = clip1(out * 0.5 * LINE_VOLUME);
         }
         fm_last_ = last;
         return a;
@@ -696,6 +701,8 @@ std::vector<float> Receiver::run_agc(std::vector<float> a)
     std::optional<std::vector<float>> prev = std::move(prev_);
     const size_t len = a.size();
     prev_ = std::move(a);
+    const bool keep_line = line_out;
+    line.assign(keep_line ? len : 0, 0.0f);
     if (!prev || prev->size() != len) {
         gain_ = g;
         return std::vector<float>(len, 0.0f);
@@ -705,6 +712,8 @@ std::vector<float> Receiver::run_agc(std::vector<float> a)
     for (size_t i = 0; i < len; ++i) {
         const double ramp = gain_ + (g - gain_) * double(i) / double(len);
         out[i] = clip1((*prev)[i] * ramp * vol);
+        if (keep_line)
+            line[i] = clip1((*prev)[i] * ramp * LINE_VOLUME);
     }
     gain_ = g;
     return out;
