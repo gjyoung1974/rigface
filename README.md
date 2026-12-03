@@ -521,3 +521,16 @@ is shown as the manual describes it (tenths of a watt); on firmware 1_04_009
 a CW carrier reads 12.5 W on 20, 17 and 15 m, which is not yet explained.
 DIGI makes power only once the audio is above about 80 % of full scale (the
 radio's rise threshold), and reads 0 below it.
+
+## License
+
+Copyright (C) 2026 Gordon Young, WA8Q.
+
+Rigface is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+SPDX-License-Identifier: GPL-3.0-or-later
