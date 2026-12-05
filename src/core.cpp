@@ -562,6 +562,7 @@ void PanelCore::apply_caps()
     const Caps c = caps();
     const bool is_qmx = std::strcmp(c.kind, "qmx") == 0;
     rx.iq_swap = cfg[is_qmx ? "qmx_iq_swap" : "iq_swap"].boolean();
+    rx.centre_fill = is_qmx ? qmx::IQ_HOLE : 0;
     for (size_t i = 0; i < 2; ++i) {
         Json &v = cfg["vfo"][i];
         const std::optional<Mode> m = mode_from(v["mode"].str());
@@ -1246,6 +1247,7 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
         auto q = std::make_shared<QmxRadio>();
         q->usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
         q->start_at_radio = cfg["qmx_start_at_radio"].boolean();
+        q->iq_balance = cfg["qmx_iq_balance"].boolean(true);
         q->caps.smeter_cal = cfg["qmx_smeter_cal"].num(q->caps.smeter_cal);
         std::weak_ptr<Radio> weak = q;
         q->on_panel = [this, idle = idle_, weak](std::optional<int64_t> f, std::optional<Mode> m) {

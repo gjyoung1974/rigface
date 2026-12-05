@@ -198,6 +198,14 @@ demodulates it here. What is different from an HPSDR radio:
 - The scope is 48 kHz wide and the tuned frequency sits right of centre: the
   QMX has a 12 kHz IF, so its I/Q is centred 12 kHz (CW: 12.7 kHz) below the
   dial. The exact figure is read from the radio (`PL;`, firmware 1_03_000 on).
+- The radio's own noise in the middle of the I/Q (within 500 Hz of its LO) is
+  filtered out, and the scope shows the noise beside it there instead.
+- The I/Q balance is corrected from the signals themselves: uncorrected, each
+  signal has a copy 36 to 43 dB down at the same distance on the other side of
+  the centre (corrected, 50 dB or more). The radio's own spurs are steady
+  carriers with copies only 20 to 26 dB down; those are not signals, are left
+  out of the correction and keep their copies. `"qmx_iq_balance": false` in
+  the settings file turns the correction off.
 - Tuning or changing mode with the radio's own knobs is followed here. The
   panel drives VFO A in simplex; its A/B keys are its own two VFOs.
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays

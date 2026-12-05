@@ -650,6 +650,7 @@ int serve_qmx(int iq_port, int parent)
     static volatile sig_atomic_t hw_key = 0;
     std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
     sig_atomic_t hw_seen = 0;
+    int64_t hum_n = 0;
     // SIGUSR2 switches split at the radio, as its own menu would
     static volatile sig_atomic_t hw_split = 0;
     std::signal(SIGUSR2, [](int) { hw_split = 1; });
@@ -848,6 +849,12 @@ int serve_qmx(int iq_port, int parent)
             band.n0 += int64_t(n);
         } else {
             x = band.generate(n);
+        }
+        // the bottom of the sound card's I and Q is the radio's own: an offset
+        // and mains hum here, a carrier in the middle of the scope if left in
+        for (size_t i = 0; i < x.size(); ++i) {
+            const float hum = 0.003f * float(std::sin(2.0 * M_PI * 60.0 * double(hum_n++) / band.rate));
+            x[i] += cfloat(0.01f + hum, -0.006f + hum);
         }
         if (st["Q9"])                      // no I/Q until IQ mode is switched on
             sendto(sock, x.data(), x.size() * sizeof(cfloat), 0,
