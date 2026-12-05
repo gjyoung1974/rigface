@@ -39,6 +39,9 @@ Thus far two radios are supported:
 | Filter width | drag an edge of the shaded passband on the scope |
 | IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
 | Peak hold / trace averaging / noise floor | PEAK, AVG and FLOOR keys |
+| Zoom the scope and waterfall | ZOOM: x1, x2, x4, x8 about the dial; scroll over it to go in and out |
+| Waterfall sensitivity | WF SENS: LOW, MID, HIGH, MAX; scroll over it |
+| Record the received audio | REC starts a WAV file and shows how long it has run; REC again finishes it |
 | Zero-beat a CW signal | SPOT, or click the signal on the scope or waterfall (CW mode) |
 | CW pitch | PITCH: 400–900 Hz in 50 Hz steps; scroll over it for 10 Hz |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
@@ -59,6 +62,22 @@ median of the trace and the waterfall's darkest colour sits 3 dB under it,
 so it looks the same on a noisy 80 m night as on a quiet 10 m afternoon.
 HOLD freezes it where it is; going back to AUTO snaps it onto the noise at
 once.
+
+**ZOOM** shows a half, a quarter or an eighth of the span, centred on the
+dial (on a QMX, whose dial is 12 kHz from the middle of its I/Q, as near
+that as the I/Q reaches), at the finer resolution the narrower view allows:
+x8 of a QMX's 48 kHz is 6 kHz across, 12 Hz a step. Clicking, dragging and
+the spot flags work the same zoomed in. **WF SENS** sets how many dB the
+waterfall's colours span above the floor (80, 60, 40 or 25): at HIGH and
+MAX a signal a few dB out of the noise is already bright, and strong ones
+all run to white. It takes effect from the next row down.
+
+**REC** writes what the speaker plays to a 48 kHz mono WAV file, at a fixed
+level whatever the AF knob says, with silence while transmitting. Files go
+to `Rigface` in your Music folder (`rec_dir` in the config file names
+another), named for the UTC time, frequency and mode when it started:
+`rigface-20261205-221914Z-14074.000kHz-USB.wav`. The status line says where
+each one went.
 
 Under the scope's frequency scale, coloured bars mark the band plan: amber
 CW, green digital, violet phone (a simplified ARRL / IARU Region 2 plan, so
@@ -156,12 +175,71 @@ shows up as "Custom" and is kept).
 
 The panel answers the Hamlib `rigctld` protocol on TCP port 4532 of this
 computer, so other programs can read and set frequency and mode and key the
-transmitter with no rig driver of their own. In WSJT-X / JS8Call choose the
-radio **Hamlib NET rigctl**, network server `127.0.0.1:4532`, PTT method
-**CAT**; in fldigi, Hamlib with the same radio; GridTracker and CQRLog talk
-to rigctld directly.
+transmitter with no rig driver of their own. Rigface stays in charge of the
+radio; the other program talks to Rigface, and whatever either one changes
+shows on both. To any program that asks for a radio, the answer is the same:
 
-For the audio, on Linux with PipeWire, turn on **Devices for other programs**
+| Setting | Value |
+|---|---|
+| Radio / rig model | **Hamlib NET rigctl** (model 2) |
+| Network server | `127.0.0.1:4532` |
+| PTT method | **CAT** |
+| Serial port, baud rate | none: leave them alone |
+
+Start Rigface first, and do not run Hamlib's own `rigctld` beside it: both
+want port 4532 (the status line says so if the port was taken). Several
+programs can be connected at once, a digital mode program and a logger, say.
+
+### What it is for
+
+**FT8 and other digital modes (WSJT-X, JS8Call).** In *Settings → Radio*
+choose the values above, Mode **Data/Pkt**, Split Operation **Rig** or
+**None**, then *Test CAT* (green) and *Test PTT* (the panel goes to TX).
+Choosing a band in WSJT-X now tunes Rigface and puts it in DIGI; clicking a
+spot or turning the dial in Rigface shows up in WSJT-X. The audio is a
+separate matter from rig control: see below.
+
+**fldigi.** *Configure → Rig control → Hamlib*: rig **Hamlib NET rigctl**,
+device `127.0.0.1:4532`, *Use Hamlib* ticked, PTT via Hamlib command.
+
+**Logging.** A logger that speaks rigctld fills in frequency and mode for
+each contact: CQRLog (*Preferences → TRX control*, host `127.0.0.1`, port
+4532, and no rigctld of its own started), GridTracker, and any other with a
+"Hamlib NET rigctl" or "rigctld" radio type. A logger that can tune the
+radio (click a cluster spot in it) tunes Rigface.
+
+**Scripts and the command line.** Hamlib's `rigctl` is a ready-made client
+(`sudo apt install libhamlib-utils`), and since the protocol is lines of
+text, so is `nc`:
+
+    rigctl -m 2 -r 127.0.0.1:4532 f                       # 14074000
+    rigctl -m 2 -r 127.0.0.1:4532 F 7074000 M PKTUSB 0    # 40 m FT8, DIGI
+    rigctl -m 2 -r 127.0.0.1:4532 M CW 250                # CW, the filter nearest 250 Hz
+    rigctl -m 2 -r 127.0.0.1:4532 l STRENGTH              # -37: dB relative to S9
+    echo f | nc -q1 127.0.0.1 4532
+
+    # the band's noise, once a minute, for a propagation log
+    while sleep 60; do
+        echo "$(date -u +%H:%M) $(rigctl -m 2 -r 127.0.0.1:4532 f l STRENGTH | tr '\n' ' ')"
+    done
+
+`T 1` transmits and nothing but `T 0` (or Esc in the panel) stops it, so a
+script that keys the transmitter should make sure it always sends `T 0`.
+
+**From another computer.** Rig control only listens on this computer unless
+`rigctld_address` is set to `*`. There is no password, so anyone who can
+reach the port can key the transmitter: do that only on a network you
+trust. Over anything else, leave it at `127.0.0.1` and carry the port over
+SSH from the other computer, which then uses `127.0.0.1:4532` as if Rigface
+were local:
+
+    ssh -N -L 4532:127.0.0.1:4532 you@shack-computer
+
+This carries rig control only, not the audio.
+
+### The audio
+
+On Linux with PipeWire, turn on **Devices for other programs**
 in **RADIO → Audio devices…** (`digi_audio` in the config file). While the
 panel runs there are then two more sound devices: choose **Rigface receive**
 (`rigface_receive`) as that program's input and **Rigface transmit**
@@ -175,18 +253,46 @@ other program. Elsewhere (macOS), send that program's audio to the device
 chosen as the microphone above, and take its receive audio from the speaker
 device, by way of a loopback driver.
 
-Commands served: `f F m M t T v V s S i I x X`, `l STRENGTH`, `q` and the
-long forms (`\set_freq` …), extended (`+f`) replies, plus what Hamlib's NET
-rigctl asks on connecting (`\dump_state`, `\chk_vfo`, `\get_powerstat`,
-`\get_lock_mode`). `PKTUSB` is DIGI; `PKTLSB` maps to LSB. Split works
-(WSJT-X "Split Operation: Rig"): `S 1 VFOB` turns SPLIT on, `I` sets the
-other VFO; the transmit VFO is always the one not receiving. `T 1` in a voice
-or data mode transmits the microphone, in CW a carrier, just as the TRANSMIT
-key does; `t` also reads 1 while the radio is keyed at its own PTT.
+### Commands
+
+| | Read | Set |
+|---|---|---|
+| Frequency, Hz | `f` | `F 14074000` |
+| Mode and filter width | `m` | `M USB 2400` (width 0: the mode's usual filter; -1: as it is) |
+| Transmit | `t` | `T 1`, `T 0` |
+| VFO | `v` | `V VFOB` |
+| Split | `s` | `S 1 VFOB`, `S 0 VFOA` |
+| Transmit (other VFO's) frequency | `i` | `I 14076000` |
+| Transmit mode | `x` | `X USB 2400` |
+| Signal strength, dB relative to S9 | `l STRENGTH` | |
+| Close the connection | | `q` |
+
+Also the long forms (`\set_freq 14074000`, `\get_mode` …), several commands
+on one line (`f m t`), extended replies (`+f` answers `Frequency: 14074000`
+and `RPRT 0`), and what Hamlib's NET rigctl asks on connecting
+(`\dump_state`, `\chk_vfo`, `\get_powerstat`, `\get_lock_mode`). A set
+command answers `RPRT 0`; `RPRT -1` is a value that was not understood or
+that the radio cannot do, `RPRT -4` a command that is not served (power,
+RIT, sending CW text, memories and the rest of Hamlib's list are not).
+
+- Modes are `USB`, `LSB`, `CW`, `AM`, `FM` and `PKTUSB`, which is DIGI;
+  `PKTLSB` maps to LSB. A width picks whichever of the mode's three filters
+  is nearest.
+- Split works (WSJT-X "Split Operation: Rig"): `S 1 VFOB` turns SPLIT on,
+  `I` sets the other VFO; the transmit VFO is always the one not receiving.
+- The transmitter uses the receive VFO's mode, in split too: `X` sets the
+  same mode `M` does, and `x` reads it.
+- `T 1` in a voice or data mode transmits the microphone (in DIGI, the
+  **Rigface transmit** device), in CW a carrier, just as the TRANSMIT key
+  does; `t` also reads 1 while the radio is keyed at its own PTT.
+- With a transverter, frequencies are the ones on the readout (144 MHz),
+  not the radio's IF.
+
+### Settings
 
 Config keys: `rigctld_port` (0 turns it off) and `rigctld_address`
-(`127.0.0.1`; `*` for every interface — there is no password, so only on a
-network you trust). `--rigctld-port PORT` overrides the port for one run.
+(`127.0.0.1`; `*` for every interface). `--rigctld-port PORT` overrides the
+port for one run, which is also how to run beside a real `rigctld`.
 
 ## QRP Labs QMX
 

@@ -81,6 +81,24 @@ void on_signal(gpointer object, const char *signal, Fn fn)
                           GConnectFlags(0));
 }
 
+/// Scrolling over a widget: fn(+1) a click up, fn(-1) a click down.
+void on_scroll(GtkWidget *widget, std::function<void(int)> fn)
+{
+    using Step = std::function<void(int)>;
+    GtkEventController *c = gtk_event_controller_scroll_new(GtkEventControllerScrollFlags(
+        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE));
+    g_signal_connect_data(c, "scroll",
+                          G_CALLBACK(+[](GtkEventControllerScroll *, double, double dy, gpointer p) -> gboolean {
+                              if (dy != 0)
+                                  (*static_cast<Step *>(p))(dy < 0 ? 1 : -1);
+                              return TRUE;
+                          }),
+                          new Step(std::move(fn)),
+                          +[](gpointer p, GClosure *) { delete static_cast<Step *>(p); },
+                          GConnectFlags(0));
+    gtk_widget_add_controller(widget, c);
+}
+
 gboolean run_idle(gpointer data)
 {
     (*static_cast<Fn *>(data))();
@@ -373,8 +391,13 @@ void Panel::build()
     k_peak = key("", [this] { toggle_peak(); }, "PEAK");
     k_avg = key("", [this] { cycle_avg(); }, "AVG");
     k_floor = key("", [this] { toggle_floor(); }, "FLOOR");
-    for (const Key *k : {&k_peak, &k_avg, &k_floor})
+    k_zoom = key("", [this] { cycle_zoom(); }, "ZOOM");
+    k_wf = key("", [this] { cycle_wf_sens(); }, "WF SENS");
+    for (const Key *k : {&k_peak, &k_avg, &k_floor, &k_zoom, &k_wf})
         gtk_box_append(GTK_BOX(r), k->button);
+    // scroll over ZOOM and WF SENS: in and out, up and down, without wrapping round
+    on_scroll(k_zoom.button, [this](int d) { set_zoom(d > 0 ? display.zoom * 2 : display.zoom / 2); });
+    on_scroll(k_wf.button, [this](int d) { set_wf_sens(display.wf_sens + d); });
     gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_size_request(gap, 10, -1);
     gtk_box_append(GTK_BOX(r), gap);
@@ -383,6 +406,12 @@ void Panel::build()
     k_spot = key("ZERO-BEAT", [this] { zero_beat(); }, "SPOT");
     for (const Key *k : {&k_pitch, &k_spot})
         gtk_box_append(GTK_BOX(r), k->button);
+    gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(r), gap);
+    gtk_box_append(GTK_BOX(r), new_label("AUDIO", "rowcap", 0.0f));
+    k_rec = key("OFF", [this] { toggle_record(); }, "REC", {"rec"});
+    gtk_box_append(GTK_BOX(r), k_rec.button);
     // scroll over PITCH: 10 Hz a click
     GtkEventController *ps = gtk_event_controller_scroll_new(GtkEventControllerScrollFlags(
         GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE));
@@ -579,14 +608,19 @@ void Panel::show()
 
     scope->pass_lo = d.lo;
     scope->pass_hi = d.hi;
-    scope->mark = d.offset;
+    // zoomed in, the scope is d.span wide about d.focus, not the whole of the I/Q
+    const int mark = d.offset - d.focus;
+    scope->mark = mark;
     scope->cw_pitch = cw ? std::optional<int>(d.pitch) : std::nullopt;
-    if (scope->rate != d.rate) {
-        scope->rate = d.rate;
+    if (scope->rate != d.span || scope->zoom != d.zoom) {
+        scope->rate = d.span;
+        scope->zoom = d.zoom;
         scope->clear();
     }
+    scope->focus = d.focus;
+    scope->wf_range = d.wf_range;
     // the other VFO on the scope
-    scope->other_mark = int(std::clamp<int64_t>(d.other_freq - d.freq + d.offset, -10'000'000, 10'000'000));
+    scope->other_mark = int(std::clamp<int64_t>(d.other_freq - d.freq + mark, -10'000'000, 10'000'000));
     scope->other_lo = d.other_lo;
     scope->other_hi = d.other_hi;
     scope->split = d.split;
@@ -594,7 +628,7 @@ void Panel::show()
     scope->peak_hold = d.peak;
     scope->avg = d.avg_weight;
     scope->auto_floor = d.floor_auto;
-    scope->retune(d.freq - d.offset);
+    scope->retune(d.freq - mark);
     scope->queue_draw();
     freq->freq = d.readout;
     freq->tx = meter->tx = d.tx;
@@ -654,6 +688,10 @@ void Panel::show()
     set_label(k_peak.value, d.peak ? "ON" : "OFF");
     set_class(k_peak.button, "on", d.peak);
     set_label(k_avg.value, avg_name(d.avg));
+    set_label(k_zoom.value, fmt("x%d", d.zoom));
+    set_class(k_zoom.button, "on", d.zoom > 1);
+    set_label(k_wf.value, wf_sens_name(d.wf_sens));
+    show_rec();
     set_label(k_agc.value, d.agc);
     set_label(k_step.value, fmt_step(d.step));
     set_label(k_span.value, fmt("%d kHz", d.rate / 1000));
@@ -668,6 +706,29 @@ void Panel::show()
 void Panel::show_status()
 {
     set_label(status_label, status_line());
+}
+
+void Panel::show_rec()
+{
+    const int s = int(recording_seconds());
+    set_label(k_rec.value, recording() ? fmt("%d:%02d", s / 60, s % 60) : "OFF");
+    set_class(k_rec.button, "on", recording());
+}
+
+std::string Panel::recordings_dir()
+{
+    if (const std::string dir = cfg["rec_dir"].str(); !dir.empty())
+        return dir;
+    const char *music = g_get_user_special_dir(G_USER_DIRECTORY_MUSIC);
+    return std::string(music ? music : g_get_home_dir()) + "/Rigface";
+}
+
+void Panel::toggle_record()
+{
+    if (recording())
+        stop_recording();
+    else
+        start_recording(recordings_dir());
 }
 
 void Panel::on_spectrum(const std::vector<float> &power)
@@ -1542,6 +1603,7 @@ bool Panel::tick()
         g_date_time_unref(utc);
         set_class(b_ovf, "warn", now.ovf);
         set_class(b_ovf, "off", !now.ovf);
+        show_rec();
         show_status();
     }
     return true;

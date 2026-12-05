@@ -23,8 +23,15 @@ public:
     ScopeModel();
     virtual ~ScopeModel() = default;
 
-    int rate = 192000;
+    int rate = 192000;                     // Hz across the display
     int64_t center = 7100000;              // frequency in the middle of the display
+    /// Zoom: the display is 1/zoom of the spectrum push() is given (which is
+    /// rate x zoom Hz wide), and its middle is `focus` Hz from that one's.
+    int zoom = 1;
+    double focus = 0.0;
+    /// The waterfall's colours run from black to white over this many dB:
+    /// fewer, and weak signals come up brighter.
+    double wf_range = 60.0;
     /// The noise floor follows the median of the trace, and the waterfall's
     /// darkest colour sits 3 dB under it; off, it stays where it was.
     bool auto_floor = true;
@@ -36,8 +43,8 @@ public:
     double floor = -110.0;
 
     void clear();
-    /// Feed one linear power spectrum (a multiple of BINS long). True when the
-    /// waterfall moved on a row (every other frame).
+    /// Feed one linear power spectrum (BINS values or more, DC centred).
+    /// True when the waterfall moved on a row (every other frame).
     bool push(const std::vector<float> &power);
     /// Slide the history sideways so signals stay put when the VFO moves.
     void retune(int64_t new_center);
