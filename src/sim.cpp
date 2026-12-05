@@ -650,6 +650,9 @@ int serve_qmx(int iq_port, int parent)
     static volatile sig_atomic_t hw_key = 0;
     std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
     sig_atomic_t hw_seen = 0;
+    // SIGUSR2 switches split at the radio, as its own menu would
+    static volatile sig_atomic_t hw_split = 0;
+    std::signal(SIGUSR2, [](int) { hw_split = 1; });
     std::string buf;
     const size_t n = 480;                  // 10 ms per datagram
     double next_t = now_s();
@@ -822,6 +825,10 @@ int serve_qmx(int iq_port, int parent)
         while (!ky.empty() && now >= ky_next) {   // KY text goes out a character at a time
             ky.erase(0, 1);
             ky_next += 12.0 / double(std::max<int64_t>(st["KS"], 5));
+        }
+        if (hw_split) {
+            hw_split = 0;
+            vfo_mode = vfo_mode == 2 ? 0 : 2;
         }
         if (hw_key != hw_seen) {           // keyed at the radio: a carrier, as in CW
             hw_seen = hw_key;

@@ -102,6 +102,18 @@ struct RigClient {
     }
 } rig_client;
 
+// What the simulated QMX answers to a CAT query, a moment later (-1: nothing).
+std::atomic<int> qmx_said{-1};
+void ask_qmx(rigface::PanelCore &p, const std::string &cmd)
+{
+    qmx_said = -1;
+    p.qmx_radio()->post([cmd](rigface::QmxRadio::Cat &cat) {
+        const std::optional<std::string> r = cat.query(cmd);
+        qmx_said = r && !r->empty() ? std::atoi(r->c_str()) : -1;
+        return false;
+    });
+}
+
 std::vector<double> meter_readings;
 double held_floor = 0.0;
 int base_offset = 0;
@@ -436,7 +448,31 @@ const std::vector<Step> STEPS = {
      }},
     {600, [](Panel &p) {
          check("QMX back to receive", !p.tx_on && !p.radio->mox);
+         kill(p.sim, SIGUSR2);             // split off at the radio itself
+     }},
+    {600, [](Panel &p) {
+         check("split off at the radio: off on the panel", !p.split() && !p.radio->split
+                                                               && p.radio->tx_freq == 7'030'000 && !p.scope->split);
+         kill(p.sim, SIGUSR2);             // and on again: VFO B is still on 7.040
+     }},
+    {600, [](Panel &p) {
+         check("split on at the radio: on on the panel", p.split() && p.radio->split
+                                                             && p.radio->tx_freq == 7'040'000 && p.scope->split);
+         p.set_other_freq(7'030'000);      // both VFOs on one frequency: split all the same
+     }},
+    {600, [](Panel &p) {
+         ask_qmx(p, "SP");
+     }},
+    {300, [](Panel &p) {
+         check("split with VFO B on VFO A's frequency: the radio is in split", qmx_said == 1);
          p.toggle_split();
+     }},
+    {600, [](Panel &p) {
+         check("split off on the panel", !p.split() && !p.radio->split);
+         ask_qmx(p, "SP");
+     }},
+    {300, [](Panel &p) {
+         check("split off on the panel: off at the radio", qmx_said == 0);
          p.set_mode(Mode::USB);
          kill(p.sim, SIGUSR1);             // key the QMX with its own PTT
      }},

@@ -1,5 +1,4 @@
-// Hardware test: the real QmxRadio driver against a real QMX. macOS only as
-// it stands (it expects /dev/cu.usbmodem* and Core Audio elements).
+// Hardware test: the real QmxRadio driver against a real QMX (macOS, Linux).
 //
 // IT TRANSMITS: put the radio on a dummy load first. Carrier, tones and CW
 // go out on 20 m (14.060 MHz) and, in the tx stage, on 17, 15, 12 and 10 m.
@@ -8,6 +7,8 @@
 //   build/hw_qmx [stage...]          default: rx tx cw menu
 //
 //   rx      discovery, I/Q, tuning, modes, split, RIT, keyer speed; no transmit
+//   split   split switched from here and at the radio (by CAT behind the driver's
+//           back, and by hand if HW_SPLIT_BY_HAND is set); no transmit
 //   tx      TUNE on each band, a 1 kHz tone in USB / LSB / DIGI, split
 //   cw      straight key (cw_key), keyer text (KY), STOP
 //   menu    read the whole configuration menu and print it; changes nothing
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <mutex>
 #include <set>
@@ -154,17 +156,25 @@ int main(int argc, char **argv)
         return 1;
     const qmx::Port port = found[0];
     note("tty " + port.tty + "  name '" + port.name + "'  in '" + port.audio_in + "'  out '" + port.audio_out + "'");
+#ifdef __APPLE__
     check("CAT port is a /dev/cu.usbmodem device", port.tty.rfind("/dev/cu.usbmodem", 0) == 0);
     check("sound card found for I/Q in", port.audio_in.rfind("osxaudiosrc device=", 0) == 0);
     check("sound card found for TX audio out", port.audio_out.rfind("osxaudiosink device=", 0) == 0);
+#else
+    check("CAT port is a /dev/ttyACM device", port.tty.rfind("/dev/ttyACM", 0) == 0);
+    check("sound card found for I/Q in", port.audio_in.rfind("alsasrc device=", 0) == 0);
+    check("sound card found for TX audio out", port.audio_out.rfind("alsasink device=", 0) == 0);
+#endif
     {
         const qmx::Port a = qmx::port_at(port.tty);
+        check("port_at(the port) gives the same sound card", a.audio_in == port.audio_in && a.audio_out == port.audio_out);
+#ifdef __APPLE__
         std::string dialin = port.tty;
         dialin.replace(5, 2, "tty");
         const qmx::Port b = qmx::port_at(dialin);
-        check("port_at(cu) gives the same sound card", a.audio_in == port.audio_in && a.audio_out == port.audio_out);
         check("port_at(tty.*) gives the same sound card", b.audio_in == port.audio_in && b.audio_out == port.audio_out,
               dialin);
+#endif
         const qmx::Port c = qmx::port_at("/dev/cu.nonesuch");
         check("port_at(unknown) has no sound card", c.audio_in.empty() && c.audio_out.empty());
     }
@@ -235,7 +245,7 @@ int main(int argc, char **argv)
         const int off_usb = q->if_offset;
         check("IF offset read from PL in USB", off_usb != 0 && std::abs(off_usb) < 24000, std::to_string(off_usb) + " Hz");
         note("PL " + ask(*q, "PL"));
-        for (int64_t f : {14'000'000LL, 14'349'990LL, 18'100'000LL, 21'074'000LL, 24'915'000LL, 28'074'000LL, F0}) {
+        for (int64_t f : {14'000'000LL, 14'349'990LL, 18'100'000LL, 21'074'000LL, 24'915'000LL, 28'074'000LL, static_cast<long long>(F0)}) {
             q->rx_freq = f;
             q->tx_freq = f;
             wait_for(1.0, [&] { return q->sent_freq == f; });
@@ -309,6 +319,73 @@ int main(int argc, char **argv)
         q->cw_wpm = 20;
         nap(0.5);
         check("CW speed 20 (KS)", num(ask(*q, "KS")) == 20);
+    }
+
+    if (on("split")) {
+        std::atomic<int> told{-1};         // on_split: 0 off, 1 on
+        std::atomic<int64_t> told_tx{0};
+        q->on_split = [&](bool o, std::optional<int64_t> tx) {
+            told_tx = tx.value_or(0);
+            told = o;
+        };
+        auto state = [&] {
+            return "FT " + ask(*q, "FT") + " SP " + ask(*q, "SP") + " FR " + ask(*q, "FR") + " FB " + ask(*q, "FB")
+                   + " IF" + ask(*q, "IF");
+        };
+        auto if_split = [&] {
+            const auto s = qmx::parse_if(ask(*q, "IF"));
+            return s && s->split;
+        };
+        q->rx_freq = F0;
+        q->tx_freq = F0;
+        q->split = false;
+        nap(1.0);
+        note("simplex: " + state());
+        check("simplex: IF; says no split", !if_split());
+        // ---- split from here
+        q->tx_freq = F0 + 5000;
+        q->split = true;
+        nap(1.0);
+        note("split from here: " + state());
+        check("split from here: IF; says split", if_split() && num(ask(*q, "FB")) == F0 + 5000);
+        check("split from here: not taken for the radio's doing", told == -1 && q->split && q->tx_freq == F0 + 5000);
+        // ---- off at the radio
+        for (const char *off : {"SP0;", "FT0;"}) {
+            told = -1;
+            tell(*q, off);
+            const bool seen = wait_for(3.0, [&] { return told == 0; });
+            nap(0.5);
+            check(std::string("split off at the radio (") + off + "): followed",
+                  seen && !q->split && q->tx_freq == F0 && !if_split(), state());
+            // ---- and on at the radio: VFO B is where it was left
+            told = -1;
+            const std::string go = off[0] == 'S' ? "SP1;" : "FT2;";
+            tell(*q, go);
+            const bool back = wait_for(3.0, [&] { return told == 1; });
+            nap(0.5);
+            check("split on at the radio (" + go + "): followed, transmit on its VFO B",
+                  back && q->split && q->tx_freq == F0 + 5000 && told_tx == F0 + 5000 && if_split(), state());
+        }
+        // ---- both VFOs on one frequency is split all the same
+        q->tx_freq = F0;
+        nap(1.0);
+        check("split with VFO B on VFO A's frequency: the radio stays in split",
+              if_split() && q->split && told == 1, state());
+        if (std::getenv("HW_SPLIT_BY_HAND")) {
+            told = -1;
+            note(">>> switch split OFF at the radio now (20 s)");
+            check("split off by hand: followed", wait_for(20.0, [&] { return told == 0; }) && !q->split, state());
+            told = -1;
+            note(">>> switch split ON at the radio now (20 s)");
+            check("split on by hand: followed", wait_for(20.0, [&] { return told == 1; }) && q->split, state());
+        }
+        // ---- off from here
+        told = -1;
+        q->split = false;
+        q->tx_freq = F0;
+        nap(1.0);
+        check("split off from here: the radio is in simplex", !if_split() && num(ask(*q, "FT")) == 0 && told == -1, state());
+        q->on_split = nullptr;
     }
 
     if (on("tx")) {
