@@ -367,6 +367,64 @@ void test_peak_filter()
     check("CW pitch 700 Hz", tone_fraction(tail, 700) > 0.9);
 }
 
+/// The CW sidetone: keyed where it is told to be, at the pitch, without clicks.
+void test_sidetone()
+{
+    Sidetone tone(FS);
+    tone.pitch = 700;
+    tone.level = 0.25f;
+    check("sidetone starts idle", tone.idle());
+    // a dit of 60 ms from 10 ms on, rendered in blocks of an awkward length
+    tone.key(true, 100.010);
+    tone.key(false, 100.070);
+    check("sidetone with a key to come is not idle", !tone.idle());
+    std::vector<float> x(FS / 5);
+    for (size_t at = 0; at < x.size(); at += 97)
+        tone.render(100.0 + double(at) / FS, x.data() + at, std::min<size_t>(97, x.size() - at));
+    const auto peak = [&x](double from, double to) {
+        float p = 0;
+        for (size_t i = size_t(from * FS); i < size_t(to * FS); ++i)
+            p = std::max(p, std::fabs(x[i]));
+        return p;
+    };
+    check("sidetone silent before the key", peak(0, 0.010) == 0.0f);
+    check("sidetone at its level while keyed", std::fabs(peak(0.020, 0.065) - 0.25f) < 0.005f);
+    check("sidetone silent after the key, and idle",
+          peak(0.070 + Sidetone::EDGE + 0.0005, 0.2) == 0.0f && tone.idle());
+    const std::vector<float> mid(x.begin() + size_t(0.020 * FS), x.begin() + size_t(0.065 * FS));
+    check("sidetone is the pitch", tone_fraction(mid, 700) > 0.95);
+    float step = 0;                        // the largest change from one sample to the next
+    for (size_t i = 1; i < x.size(); ++i)
+        step = std::max(step, std::fabs(x[i] - x[i - 1]));
+    std::printf("     sidetone: largest step %.4f (a 700 Hz tone at 0.25: %.4f)\n", step,
+                0.25 * 2 * M_PI * 700 / FS);
+    check("sidetone edges do not click", step < 0.25 * 2 * M_PI * 700 / FS * 1.05);
+
+    // the same keying gives the same samples however it is cut into blocks
+    Sidetone again(FS);
+    again.pitch = 700;
+    again.level = 0.25f;
+    again.keys(100.0, {0.010, 0.070});
+    std::vector<float> y(x.size());
+    again.render(100.0, y.data(), y.size());
+    double diff = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+        diff = std::max(diff, double(std::fabs(x[i] - y[i])));
+    check("sidetone does not depend on the block size", diff < 1e-6);
+
+    // key changes that are late happen at once; clear() lets go of a held key
+    Sidetone held(FS);
+    held.key(true, 5.0);
+    std::vector<float> z(FS / 10);
+    held.render(50.0, z.data(), z.size());
+    check("a late key down sounds at once", std::fabs(z[size_t(0.008 * FS)]) + std::fabs(z[size_t(0.0085 * FS)]) > 0.01f
+                                                && !held.idle());
+    held.key(true, 99.0);
+    held.clear();
+    held.render(50.1, z.data(), z.size());
+    check("clear() ends the tone and what was to come", z.back() == 0.0f && held.idle());
+}
+
 void test_find_peak()
 {
     std::mt19937 rng(3);
@@ -548,6 +606,7 @@ int main()
     test_digi_transmit();
     test_auto_notch();
     test_peak_filter();
+    test_sidetone();
     test_find_peak();
     std::printf(failures ? "FAILED: %d check(s)\n" : "dsp test passed\n", failures);
     return failures ? 1 : 0;

@@ -115,6 +115,7 @@ struct Display {
     bool anf = false, anf_live = false;    // as set; and in effect in this mode
     int apf = 0, apf_live = 0;             // likewise
     int pitch = 600;                       // CW pitch, Hz
+    int sidetone = 0;                      // CW sidetone level, 0 (off) .. 100
     int offset = 0;                        // Hz from the centre of the I/Q to the dial
     int64_t freq = 0;                      // this VFO
     int64_t readout = 0;                   // the big readout: the TX VFO while sending in split
@@ -226,6 +227,12 @@ public:
     /// CW pitch: the tone a signal on the dial makes, Hz; the APF sits on it.
     void set_cw_pitch(int hz);
     void cycle_pitch(int dir = 1);
+    /// CW sidetone from the speaker, at the CW pitch: its level, 0 (off) to
+    /// 100, apart from the AF knob. It sounds for what this program keys: the
+    /// TRANSMIT key in CW, a key on a serial adapter (on_paddle) and the CW
+    /// memories. Not for a key plugged into the radio, which only the radio hears.
+    void set_sidetone(int level);
+    void cycle_sidetone();
     /// Scope floor: AUTO follows the noise, HOLD keeps it where it is.
     void toggle_floor();
     /// A knob: "af" (0..100), "rf_gain" (dB, remembered for the band) or
@@ -280,6 +287,14 @@ public:
     /// replaced by the callsign (cw_call); stored as cw_mem [[label, text], ...].
     std::string cw_memory_label(int n);
     std::string cw_memory_text(int n);
+    /// The memory keys send the messages stored in the QMX (its Messages menu)
+    /// instead of the panel's own: the ones the radio has text in, in its
+    /// order, the first CW_MEMORIES of them. They are read when the radio is
+    /// connected; stored as cw_mem_radio.
+    void set_cw_radio_memories(bool on);
+    bool cw_radio_memories() const { return cfg.get("cw_mem_radio").boolean(); }
+    /// Read them (again): after they were changed at the radio.
+    void read_radio_memories();
     /// Send memory n with the QMX's own keyer (KY); false if it cannot be sent now.
     bool send_cw_memory(int n);
     /// The memory being sent, or -1.
@@ -400,6 +415,8 @@ public:
     std::unique_ptr<MicIn> digi_mic_;      // "Rigface transmit"
     int loopbacks_[2] = {0, 0};            // the pw-loopback processes that make them
     std::unique_ptr<WavWriter> rec_;       // the recording; replaced only under audio_lock_
+    dsp::Sidetone tone;                    // the CW sidetone ...
+    std::unique_ptr<AudioOut> tone_out_;   // ... and where it plays; replaced only under tone_lock_
 
 protected:
     // ---- what a front end draws. Each is called on the main thread.
@@ -456,6 +473,10 @@ private:
     void open_audio();
     void start_digi_audio();
     void stop_digi_audio();
+    void open_tone();                      // tone_out_, as the settings say
+    void tone_key(bool down);              // any thread
+    void tone_text(const std::string &text, int wpm);          // radio's thread
+    void tone_loop();                                          // sidetone thread
     void read_tx_meter(const std::shared_ptr<Radio> &r);      // DRV / ALC and TX monitor
     void follow_band_gain();               // RF gain to the band's own
 
@@ -476,12 +497,24 @@ private:
     std::thread sim_thread_;               // the simulator, where it is a thread instead
     std::atomic<bool> sim_stop_{false};
     int cw_mem_on_ = -1;                   // the CW memory being sent
+    std::vector<std::string> radio_mem_;   // the QMX's own messages, as KY takes them
+    enum { MEM_UNREAD, MEM_READING, MEM_READ } radio_mem_state_ = MEM_UNREAD;
+    bool radio_mem_in_use() const;         // the keys are the radio's messages now
 
     std::mutex q_lock_;
     std::condition_variable q_cond_;
     std::deque<std::pair<int, std::vector<cfloat>>> q_;
     bool q_stop_ = false;
     std::thread dsp_thread_;
+
+    std::string speaker_;                  // the speaker's element, as open_audio() settled it
+    std::mutex tone_lock_;
+    std::condition_variable tone_cond_;
+    bool tone_stop_ = false;
+    std::atomic<bool> tone_on_{false};     // the sidetone is wanted and has somewhere to play
+    bool tone_armed_ = false;              // ... and the mode is CW: the stream is kept going
+    double text_end_ = 0.0;                // when the keyer is done with the text it was given
+    std::thread tone_thread_;
 
     std::mutex radio_lock_;                // `radio`, for the microphone thread
     std::mutex audio_lock_;                // `audio`, for the DSP thread
