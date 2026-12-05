@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "audio.h"
+#include "dsp.h"
 #include "qmx_cat.h"
 #include "radio.h"
 
@@ -45,6 +46,9 @@ namespace rigface {
 namespace qmx {
 
 constexpr int RATE = 48000;
+/// Hz either side of the centre of the I/Q that the high-pass on I and Q
+/// (500 Hz, see QmxRadio::on_audio) leaves empty: the scope fills it in.
+constexpr int IQ_HOLE = 650;
 constexpr int BLOCK = 1024;                // samples handed to the DSP at a time (21 ms)
 constexpr int IF_DEFAULT = 12000;          // used until / unless the radio answers PL;
 
@@ -100,6 +104,11 @@ public:
     bool cw_key(bool down) override;
 
     bool usb_tx_audio = true;              // tell the radio to transmit the audio we send it
+    /// Correct the I/Q balance (dsp::IqBalance): the weaker copy of every
+    /// signal on the other side of the scope's centre.
+    std::atomic<bool> iq_balance{true};
+    /// What the correction has found: the copy's level against its signal, dB.
+    std::atomic<double> image_db{NAN};
     /// Start where the radio is: on connecting, VFO A and the mode are read
     /// from it (and told through on_panel) instead of being set from rx_freq.
     bool start_at_radio = false;
@@ -130,6 +139,19 @@ public:
     /// send, again for as long as it returns true, a few calls at a time. Jobs
     /// still waiting when the radio goes are dropped: run `gone` then, if set.
     void post(std::function<bool(Cat &)> job, std::function<void()> gone = nullptr);
+
+    /// A second-order filter section (the high-pass on I and on Q).
+    struct Biquad {
+        struct Coef { double b0, b1, b2, a1, a2; };
+        double z1 = 0.0, z2 = 0.0;
+        double run(const Coef &c, double x)
+        {
+            const double y = c.b0 * x + z1;
+            z1 = c.b1 * x - c.a1 * y + z2;
+            z2 = c.b2 * x - c.a2 * y;
+            return y;
+        }
+    };
 
     // For the tests: what the radio's thread is doing.
     std::atomic<int64_t> sent_freq{-1};    // last frequency sent to the radio, -1 = none yet
@@ -212,6 +234,9 @@ private:
     std::atomic<double> last_iq_{0.0};
     std::unique_ptr<IQIn> iq_;
     std::vector<cfloat> pend_;             // I/Q not yet handed on (GStreamer thread)
+    Biquad hp_i_[2], hp_q_[2];             // the high-pass on I and Q
+    dsp::IqBalance balance_{qmx::RATE};
+    float iq_peak_ = 0.0f;                 // largest sample since the last block went on
 
     std::mutex out_lock_;                  // the two below: radio thread and microphone thread
     std::shared_ptr<AudioOut> out_;
