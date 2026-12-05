@@ -156,6 +156,44 @@ private:
 /// APF level 1..3 -> its Q: wide, medium, narrow.
 double apf_q(int level);
 
+/// I/Q balance for a radio whose I and Q do not quite match in gain and phase
+/// (a QMX's sound card): every signal then has a weaker copy at the same
+/// distance on the other side of the centre, z = x + a conj(x). The copy is as
+/// correlated with the signal as can be, which noise and unrelated signals on
+/// the two sides are not: `a` is that correlation, followed over a few seconds,
+/// and the output is z - a conj(z).
+///
+/// Two things are left out of the estimate, as either would pull `a` far off:
+/// - pairs of bins about as strong as each other: a tone picked up after the
+///   mixer (in I or Q alone), not a signal and its copy;
+/// - steady carriers: a QMX's own spurs come with copies 20 to 26 dB down that
+///   have nothing to do with the balance of what the antenna brings (36 to 43
+///   dB, measured on the air), and one of them is often the strongest thing
+///   there. A spur is as steady as a line can be; speech, CW and FT8 are not.
+class IqBalance {
+public:
+    explicit IqBalance(int rate = 48000);
+    void reset();
+    /// In place. learn = false: correct with the estimate there is, and leave
+    /// it alone (the radio is being tuned: nothing is steady then).
+    void process(cfloat *x, size_t n, bool learn = true);
+    cfloat coef() const { return a_; }
+
+    static constexpr int N = 1024;
+
+private:
+    void estimate();
+    int rate_;
+    std::vector<cfloat> buf_;               // the frame being collected
+    std::vector<float> win_;
+    std::vector<double> mean_, mean2_;      // each bin's power and its square, over 0.7 s
+    bool learn_ = true;
+    int frames_ = 0;                        // since reset(): nothing is known to be steady at first
+    double num_re_ = 0.0, num_im_ = 0.0, den_ = 0.0;
+    double seen_ = 0.0;                     // signal power the estimate rests on, over the noise
+    cfloat a_{0.0f, 0.0f};
+};
+
 /// The strongest signal in [lo, hi] Hz from the centre of a DC-centred power
 /// spectrum spanning `rate` Hz (as Receiver::spectrum() lays it out), refined
 /// to a fraction of a bin by fitting a parabola to the log power around it.
@@ -182,6 +220,10 @@ public:
     std::vector<float> line;                // the block process() last returned (DSP thread)
     std::atomic<bool> iq_swap{false};
     std::atomic<double> offset{0.0};        // Hz from the centre of the I/Q to the tuned frequency
+    /// Hz either side of the centre of the I/Q with nothing in it (a QMX's I
+    /// and Q are high-passed, see QmxRadio::on_audio): spectrum() shows the
+    /// noise next to it there instead of a hole. 0: the spectrum as it is.
+    std::atomic<int> centre_fill{0};
     std::atomic<int> nb{0};                 // noise blanker level, 0 = off, 1..3
     std::atomic<int> nr{0};                 // noise reduction level, 0 = off, 1..3
     std::atomic<bool> anf{false};           // automatic notch (not in CW or FM)

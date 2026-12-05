@@ -189,7 +189,7 @@ $(BUILD)/fuzz:
 hwtest: $(BUILD)/hw_qmx
 	@echo "Built $<. It TRANSMITS: dummy load on, then run it; stages are listed in tests/hw_qmx.cpp"
 
-$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(filter $(BUILD)/qmx_usb_%.o,$(GUI_OBJ)) $(BUILD)/audio.o $(BUILD)/radio.o
+$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(filter $(BUILD)/qmx_usb_%.o,$(GUI_OBJ)) $(BUILD)/audio.o $(BUILD)/radio.o $(BUILD)/dsp.o
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) $(LDFLAGS) -o $@ $^ $(PKG_LIBS) $(OS_LIBS) -pthread -lm
 
 # --demo finds rigface-sim next to rigface, so both go in the same directory.

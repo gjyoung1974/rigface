@@ -267,17 +267,53 @@ std::optional<std::string> QmxRadio::query(const std::string &cmd)
 
 // ---- audio -------------------------------------------------------------------
 
+namespace {
+
+/// One second-order section of a Butterworth high-pass at `hz`.
+QmxRadio::Biquad::Coef high_pass(double hz, double q)
+{
+    const double w = 2.0 * M_PI * hz / qmx::RATE, a = std::sin(w) / (2.0 * q), c = std::cos(w);
+    const double a0 = 1.0 + a;
+    return {(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0, -2.0 * c / a0, (1.0 - a) / a0};
+}
+
+// fourth order, 500 Hz: 15 dB down at the 322 Hz line, 70 dB at 60 Hz
+const QmxRadio::Biquad::Coef HP[2] = {high_pass(500.0, 0.5412), high_pass(500.0, 1.3066)};
+
+}  // namespace
+
 void QmxRadio::on_audio(std::vector<cfloat> &&iq)          // GStreamer thread
 {
     last_iq_ = monotonic();
+    // The bottom few hundred Hz of I and Q are the radio's own noise, not
+    // signals: 1/f noise, mains hum and a line at 322 Hz (firmware 1_04_010,
+    // on a dummy load), some 18 dB over the noise floor. On the scope that is
+    // a carrier that is not there, always in the middle (on the LO, wherever it
+    // is tuned), 12 kHz from the passband. A high-pass on each takes it out.
+    for (cfloat &v : iq) {
+        iq_peak_ = std::max({iq_peak_, std::fabs(v.real()), std::fabs(v.imag())});
+        double i = v.real(), q = v.imag();
+        for (size_t s = 0; s < 2; ++s) {
+            i = hp_i_[s].run(HP[s], i);
+            q = hp_q_[s].run(HP[s], q);
+        }
+        v = cfloat(float(i), float(q));
+    }
+    if (iq_balance) {
+        // not while the radio is being tuned: its own spurs (see dsp::IqBalance)
+        // are only told from signals once they have stood still for a while
+        balance_.process(iq.data(), iq.size(), monotonic() - t_moved_ > 4.5);
+        const double a = std::abs(balance_.coef());
+        image_db = a > 0.0 ? 20.0 * std::log10(a) : NAN;
+    } else {
+        balance_.reset();
+        image_db = NAN;
+    }
     pend_.insert(pend_.end(), iq.begin(), iq.end());
     if (pend_.size() < size_t(qmx::BLOCK))
         return;
     const size_t n = pend_.size() / qmx::BLOCK * qmx::BLOCK;
-    float peak = 0.0f;
-    for (const cfloat &v : pend_)
-        peak = std::max({peak, std::fabs(v.real()), std::fabs(v.imag())});
-    adc_overflow = peak >= 0.999f;
+    adc_overflow = std::exchange(iq_peak_, 0.0f) >= 0.999f;   // as the ADC gave it
     if (on_iq)
         for (size_t i = 0; i < n; i += qmx::BLOCK)
             on_iq(qmx::RATE, std::vector<cfloat>(pend_.begin() + i,
@@ -291,6 +327,10 @@ std::string QmxRadio::start_iq()
         return "no sound card found for the QMX on " + label_;
     try {
         pend_.clear();
+        for (size_t s = 0; s < 2; ++s)
+            hp_i_[s] = hp_q_[s] = Biquad{};
+        iq_peak_ = 0.0f;
+        balance_.reset();
         iq_ = std::make_unique<IQIn>(audio_in_,
                                      [this](std::vector<cfloat> &&iq) { on_audio(std::move(iq)); });
     } catch (const AudioError &e) {
@@ -318,7 +358,7 @@ void QmxRadio::begin_tx(bool carrier)
             set("MD3;");
             restore_mode_ = true;
             need_lo_ = true;               // CW moves the LO
-            t_set_ = monotonic();
+            t_set_ = t_moved_ = monotonic();
         }
         set("KD1;");
         tx_state = TX_KEY;
@@ -360,7 +400,7 @@ void QmxRadio::end_tx()
     if (out)
         out->close();
     tx_state = TX_NONE;
-    t_set_ = monotonic();
+    t_set_ = t_moved_ = monotonic();
     fwd_power = NAN;
     swr = NAN;
     t_sr_ = 0.0;                           // did that over trip the SWR protection?
@@ -618,7 +658,7 @@ void QmxRadio::session()
         if (f != sent_freq) {
             set("FA" + std::to_string(f) + ";");
             sent_freq = f;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
             need_lo_ = true;
         }
         // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
@@ -646,7 +686,7 @@ void QmxRadio::session()
         if (m != sent_mode_ && md_code(m) && tx_state == TX_NONE) {
             set("MD" + std::to_string(md_code(m)) + ";");
             sent_mode_ = m;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
             need_lo_ = true;
         }
 
@@ -819,7 +859,7 @@ void QmxRadio::read_status(double now)
             rit = s->rit;                  // the receiver follows: PL; has the LO moved
             rit_on = s->rit_on;
             need_lo_ = true;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
         }
         keyed(now, s->tx);
         // the frequency is VFO B while transmitting in split: only follow on receive

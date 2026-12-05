@@ -420,6 +420,18 @@ const std::vector<Step> STEPS = {
          check("simulated QMX streaming", p.radio && p.radio->streaming
                                               && std::string(p.radio->caps.kind) == "qmx");
          check("QMX scope is 48 kHz with the IF offset", p.scope->rate == 48000 && p.scope->mark != 0);
+         {
+             // the sound card's offset and hum would stand 40 dB out of the noise at the centre
+             const std::vector<double> &db = *p.scope->db;
+             std::vector<double> near(db.begin() + 480, db.begin() + 545);
+             std::nth_element(near.begin(), near.begin() + near.size() / 2, near.end());
+             const double floor = near[near.size() / 2];
+             const double mid = std::max({db[511], db[512], db[513]});
+             std::printf("     centre of the QMX scope %.1f dBFS, noise around it %.1f dBFS\n", mid, floor);
+             check("QMX: no carrier in the middle of the scope (I/Q high-passed)", mid < floor + 10.0);
+             const double low = std::min({db[511], db[512], db[513]});
+             check("QMX: and no hole there either (filled with the noise beside it)", low > floor - 10.0);
+         }
          check("QMX: no RF or PWR knob, no FM key",
                !gtk_widget_get_visible(p.sliders["rf_gain"]) && !gtk_widget_get_visible(p.sliders["power"])
                    && !gtk_widget_get_visible(p.knob_rows["power"][0])
