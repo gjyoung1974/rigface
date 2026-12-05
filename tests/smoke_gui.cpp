@@ -54,6 +54,8 @@ size_t peak_bin(Panel &p)
     return at;
 }
 
+int if_offset(Panel &p) { return p.radio->if_offset.load(); }
+
 std::string label(GtkWidget *w) { return gtk_label_get_label(GTK_LABEL(w)); }
 
 int free_tcp_port()
@@ -198,6 +200,60 @@ const std::vector<Step> STEPS = {
          p.on_digit_tune(-10'000, 0);
          p.on_scope_tune(14'075'000 + 2'340, true);
          check("digit and click tuning", vfo_freq(p) == 14'077'000);
+
+         p.cycle_zoom();
+         check("ZOOM key", p.scope->zoom == 2 && p.scope->rate == 96000 && label(p.k_zoom.value) == "x2");
+         p.set_zoom(8);
+         p.set_zoom(16);                   // no further in than there is
+         check("zoomed in 8 times, about the dial", p.scope->zoom == 8 && p.scope->rate == 24000
+                                                        && p.scope->center == 14'077'000 && p.scope->mark == 0
+                                                        && p.cfg["zoom"].integer() == 8);
+         p.cycle_wf_sens();
+         check("WF SENS key", p.scope->wf_range == 40 && label(p.k_wf.value) == "HIGH");
+         p.cfg["rec_dir"] = std::string(g_getenv("XDG_CONFIG_HOME")) + "/rec";
+         p.toggle_record();
+         check("REC key", p.recording() && label(p.k_rec.value) == "0:00");
+     }},
+    {1500, [](Panel &p) {
+         // zoomed, a click still tunes to what is under it, and the trace is as fine as the FFT
+         const int w = gtk_widget_get_width(p.scope->widget);
+         check("zoomed scope: Hz per pixel", std::fabs(p.scope->hz_per_px() * w - 24000) < 1);
+         check("zoomed scope: trace and waterfall", p.scope->db && [&] {
+             const std::vector<double> &db = *p.scope->db;
+             int distinct = 0;             // 4096 / 8 bins over 1024 columns: two columns each
+             for (size_t i = 1; i < db.size(); ++i)
+                 distinct += db[i] != db[i - 1];
+             std::printf("     zoomed trace: %d steps along %zu columns\n", distinct, db.size());
+             return distinct > 400 && distinct < 520 && (p.scope->waterfall()[BINS / 2] & 0xffffff) != 0;
+         }());
+         const double secs = p.recording_seconds();
+         p.toggle_record();
+         gsize len = 0;
+         char *wav = nullptr;
+         const bool read = g_file_get_contents(p.recording_path.c_str(), &wav, &len, nullptr);
+         std::printf("     recorded %.2f s, %zu bytes: %s\n", secs, size_t(len), p.recording_path.c_str());
+         check("recording: a WAV file of the received audio", [&] {
+             if (!read || len < 44 + 48000 || std::memcmp(wav, "RIFF", 4) || std::memcmp(wav + 8, "WAVEfmt ", 8))
+                 return false;
+             uint32_t data = 0, rate = 0;
+             std::memcpy(&data, wav + 40, 4);
+             std::memcpy(&rate, wav + 24, 4);
+             int loud = 0;                 // it is not silence
+             for (gsize i = 44; i + 1 < len; i += 2) {
+                 int16_t v;
+                 std::memcpy(&v, wav + i, 2);
+                 loud += std::abs(v) > 100;
+             }
+             return rate == 48000 && data == len - 44 && std::fabs(double(data) / 96000 - secs) < 0.2
+                    && loud > 1000;
+         }());
+         g_free(wav);
+         check("REC key off again", !p.recording() && label(p.k_rec.value) == "OFF"
+                                        && p.recording_path.find("14077.000kHz-CW.wav") != std::string::npos);
+         p.cycle_zoom();                   // from 8 times, round to the whole span
+         p.set_wf_sens(1);
+         check("zoom out", p.scope->zoom == 1 && p.scope->rate == 192000 && label(p.k_zoom.value) == "x1"
+                               && p.scope->wf_range == 60);
      }},
     {300, [](Panel &p) {
          check("peak hold above trace", [&] {
@@ -438,6 +494,12 @@ const std::vector<Step> STEPS = {
                    && !gtk_widget_get_visible(p.mode_key(Mode::FM).button)
                    && gtk_widget_get_visible(p.mode_key(Mode::AM).button)
                    && gtk_widget_get_visible(p.sliders["af"]));
+         // zoomed, the scope is about the dial: a QMX's is 12 kHz from the middle of its I/Q
+         p.set_zoom(2);
+         check("QMX zoom: the dial in the middle", p.scope->rate == 24000 && p.scope->mark == 0
+                                                       && p.scope->focus == if_offset(p)
+                                                       && p.scope->center == vfo_freq(p));
+         p.set_zoom(1);
          p.set_freq(7'030'000);
      }},
     {700, [](Panel &p) {
