@@ -433,6 +433,25 @@ leaves out; an empty menu text is refused.
     make deb             # build/rigface_<version>_<arch>.deb (needs dpkg-dev)
     make appimage        # rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
 
+### Ubuntu releases and install problems
+
+The `.deb` packages are built and tested on Ubuntu 24.04 and 26.10. On another
+Ubuntu release, such as 26.04 LTS, use the AppImage (see [Downloads](#downloads))
+or build from source as above; the packages listed there (`g++`, `make`,
+`pkg-config`, `libgtk-4-dev`, `libgstreamer1.0-dev`) are in the Ubuntu 24.04,
+26.04 and 26.10 archives.
+
+If `apt install` stops with "sub-process /usr/bin/dpkg returned an error code (1)",
+a package on your machine failed to configure (usually a half-finished earlier
+upgrade). Run these in order, then repeat the install:
+
+    sudo apt update
+    sudo dpkg --configure -a
+    sudo apt --fix-broken install
+
+If it still fails, the lines just above the dpkg error name the package that
+failed; include them when you open an issue.
+
 ## macOS
 
 `Rigface.app` needs macOS 15 or newer, on Apple silicon (arm64); 
