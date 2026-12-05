@@ -59,6 +59,10 @@ button.key.tx.on {
   background-image: linear-gradient(#f04040, #b01818);
   border-color: #500808;
 }
+button.key.rec.on {
+  background-image: linear-gradient(#e03a3a, #a81818);
+  border-color: #500808;
+}
 button.key.tune.on {
   background-image: linear-gradient(#f0a020, #b87008);
   border-color: #503000;

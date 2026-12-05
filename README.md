@@ -39,6 +39,9 @@ Thus far two radios are supported:
 | Filter width | drag an edge of the shaded passband on the scope |
 | IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
 | Peak hold / trace averaging / noise floor | PEAK, AVG and FLOOR keys |
+| Zoom the scope and waterfall | ZOOM: x1, x2, x4, x8 about the dial; scroll over it to go in and out |
+| Waterfall sensitivity | WF SENS: LOW, MID, HIGH, MAX; scroll over it |
+| Record the received audio | REC starts a WAV file and shows how long it has run; REC again finishes it |
 | Zero-beat a CW signal | SPOT, or click the signal on the scope or waterfall (CW mode) |
 | CW pitch | PITCH: 400–900 Hz in 50 Hz steps; scroll over it for 10 Hz |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
@@ -59,6 +62,22 @@ median of the trace and the waterfall's darkest colour sits 3 dB under it,
 so it looks the same on a noisy 80 m night as on a quiet 10 m afternoon.
 HOLD freezes it where it is; going back to AUTO snaps it onto the noise at
 once.
+
+**ZOOM** shows a half, a quarter or an eighth of the span, centred on the
+dial (on a QMX, whose dial is 12 kHz from the middle of its I/Q, as near
+that as the I/Q reaches), at the finer resolution the narrower view allows:
+x8 of a QMX's 48 kHz is 6 kHz across, 12 Hz a step. Clicking, dragging and
+the spot flags work the same zoomed in. **WF SENS** sets how many dB the
+waterfall's colours span above the floor (80, 60, 40 or 25): at HIGH and
+MAX a signal a few dB out of the noise is already bright, and strong ones
+all run to white. It takes effect from the next row down.
+
+**REC** writes what the speaker plays to a 48 kHz mono WAV file, at a fixed
+level whatever the AF knob says, with silence while transmitting. Files go
+to `Rigface` in your Music folder (`rec_dir` in the config file names
+another), named for the UTC time, frequency and mode when it started:
+`rigface-20261205-221914Z-14074.000kHz-USB.wav`. The status line says where
+each one went.
 
 Under the scope's frequency scale, coloured bars mark the band plan: amber
 CW, green digital, violet phone (a simplified ARRL / IARU Region 2 plan, so

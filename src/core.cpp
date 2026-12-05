@@ -128,6 +128,12 @@ int default_filter(Mode m)
     return (m == Mode::AM || m == Mode::FM || m == Mode::DIGI) ? 0 : 1;
 }
 
+/// Waterfall sensitivity: the dB its colours span, for WF LOW, MID, HIGH and MAX.
+const char *const WF_SENS_NAMES[] = {"LOW", "MID", "HIGH", "MAX"};
+const double WF_RANGES[] = {80, 60, 40, 25};
+
+const int ZOOMS[] = {1, 2, 4, 8};
+
 const int STEPS[] = {1, 10, 100, 1000, 5000, 10000};
 
 const char *const DEFAULTS = R"({
@@ -138,7 +144,8 @@ const char *const DEFAULTS = R"({
  "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
- "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true,
+ "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true, "zoom": 1, "wf_sens": 1,
+ "rec_dir": "",
  "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
  "cw_call": "", "band_rf": {}, "xvtr": [],
  "spots_pota": false, "spots_cluster": "", "spots_call": "", "spots_age": 15,
@@ -276,6 +283,11 @@ const std::vector<BandKey> &hf_bands()
 const char *avg_name(int avg)
 {
     return AVG_NAMES[std::clamp(avg, 0, 2)];
+}
+
+const char *wf_sens_name(int sens)
+{
+    return WF_SENS_NAMES[std::clamp(sens, 0, 3)];
 }
 
 int64_t unix_now()
@@ -694,6 +706,16 @@ void PanelCore::apply_all()
     d.floor_auto = cfg["floor_auto"].boolean(true);
     d.step = step();
     d.rate = rate();
+    // zoomed in, the scope shows what is around the dial: as near the middle
+    // as the I/Q reaches (a QMX's dial is 12 kHz off its centre)
+    d.zoom = *std::min_element(std::begin(ZOOMS), std::end(ZOOMS), [this](int a, int b) {
+        const int64_t z = cfg["zoom"].integer(1);
+        return std::llabs(a - z) < std::llabs(b - z);
+    });
+    d.span = d.rate / d.zoom;
+    d.focus = std::clamp(d.offset, -(d.rate - d.span) / 2, (d.rate - d.span) / 2);
+    d.wf_sens = int(std::clamp<int64_t>(cfg["wf_sens"].integer(1), 0, 3));
+    d.wf_range = WF_RANGES[d.wf_sens];
     d.band = band_name(d.freq);
     // the CW memories: the QMX's own keyer, in CW mode only
     d.cw_memories = cw && std::strcmp(caps().kind, "qmx") == 0;
@@ -945,6 +967,33 @@ void PanelCore::cycle_span()
     const std::vector<int> rates = caps().rates;
     const size_t i = size_t(std::find(rates.begin(), rates.end(), rate()) - rates.begin());
     cfg["rate"] = rates[(i + 1) % rates.size()];
+    apply_all();
+}
+
+void PanelCore::cycle_zoom()
+{
+    const int *at = std::find(std::begin(ZOOMS), std::end(ZOOMS), display.zoom);
+    const size_t i = at == std::end(ZOOMS) ? 0 : size_t(at - std::begin(ZOOMS));
+    cfg["zoom"] = ZOOMS[(i + 1) % std::size(ZOOMS)];
+    apply_all();
+}
+
+void PanelCore::set_zoom(int zoom)
+{
+    cfg["zoom"] = std::clamp(zoom, ZOOMS[0], ZOOMS[std::size(ZOOMS) - 1]);
+    apply_all();                           // which takes the nearest there is
+    cfg["zoom"] = display.zoom;
+}
+
+void PanelCore::cycle_wf_sens()
+{
+    cfg["wf_sens"] = int((std::clamp<int64_t>(cfg["wf_sens"].integer(1), 0, 3) + 1) % 4);
+    apply_all();
+}
+
+void PanelCore::set_wf_sens(int sens)
+{
+    cfg["wf_sens"] = std::clamp(sens, 0, 3);
     apply_all();
 }
 
@@ -1768,7 +1817,7 @@ bool PanelCore::digi_audio_possible()
 
 void PanelCore::stop_digi_audio()
 {
-    rx.line_out = false;
+    rx.line_out = recording();
     if (digi_mic_)
         digi_mic_->stop();
     digi_mic_.reset();
@@ -2092,6 +2141,66 @@ void PanelCore::follow_band_gain()
     cfg["rf_gain"] = g;
 }
 
+// ---- recording -------------------------------------------------------------------------
+
+bool PanelCore::start_recording(const std::string &dir)
+{
+    stop_recording();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    char when[32] = "";
+    const std::time_t t = std::time(nullptr);
+    std::tm utc{};
+    gmtime_r(&t, &utc);
+    std::strftime(when, sizeof when, "%Y%m%d-%H%M%SZ", &utc);
+    const int64_t f = vfo()["freq"].integer();
+    const std::string path = fmt("%s/rigface-%s-%lld.%03dkHz-%s.wav", dir.c_str(), when,
+                                 static_cast<long long>(f / 1000), int(f % 1000),
+                                 mode_name(vfo_mode()));
+    std::unique_ptr<WavWriter> file;
+    try {
+        file = std::make_unique<WavWriter>(path, AUDIO_RATE);
+    } catch (const std::runtime_error &) {
+        notice = "Cannot record to " + path + ": " + std::strerror(errno);
+        notice_until = monotonic() + 6.0;
+        show_status();
+        return false;
+    }
+    recording_path = path;
+    rx.line_out = true;
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        rec_.swap(file);
+    }
+    notice = "Recording to " + path;
+    notice_until = monotonic() + 5.0;
+    show_status();
+    show();
+    return true;
+}
+
+void PanelCore::stop_recording()
+{
+    if (!rec_)
+        return;
+    std::unique_ptr<WavWriter> file;
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        rec_.swap(file);
+    }
+    rx.line_out = digi_out_ != nullptr;
+    const int s = int(file->seconds());
+    const bool failed = file->failed();
+    file.reset();                          // the header's sizes, and closed
+    notice = fmt("%s %s (%d:%02d)", failed ? "Recording stopped (disk full?):" : "Recorded",
+                 recording_path.c_str(), s / 60, s % 60);
+    notice_until = monotonic() + 6.0;
+    if (!closed_) {
+        show_status();
+        show();
+    }
+}
+
 // ---- streaming -------------------------------------------------------------------------
 
 void PanelCore::on_iq(int rate_, std::vector<cfloat> &&iq)      // radio's thread
@@ -2123,6 +2232,12 @@ void PanelCore::dsp_loop()
             audio->write(out.data(), out.size());
         if (digi_out_ && !muted && !rx.line.empty())
             digi_out_->write(rx.line.data(), rx.line.size());
+        if (rec_) {                        // silence while transmitting: the times stay true
+            if (muted)
+                rec_->silence(out.size());
+            else if (rx.line.size() == out.size())
+                rec_->write(rx.line.data(), rx.line.size());
+        }
     }
 }
 
@@ -2150,6 +2265,8 @@ bool PanelCore::tick()
         update_tx();
     }
     rx_resume();
+    if (rec_ && rec_->failed())
+        stop_recording();
     const std::shared_ptr<QmxRadio> q = qmx_radio();
     now.swr_locked = live && q && q->swr_locked;
     now.rit = live && q && q->rit_on ? std::optional<int>(q->rit.load()) : std::nullopt;
@@ -2237,6 +2354,7 @@ void PanelCore::shutdown()
     if (cluster_feed)
         cluster_feed->stop();
     paddle.reset();                        // its thread calls on_paddle()
+    stop_recording();
     disconnect();
     *alive_ = false;
     if (mic)
