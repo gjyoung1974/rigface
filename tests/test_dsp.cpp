@@ -445,8 +445,45 @@ void test_tx_telemetry()
                                        && std::fabs(10 * std::log10(pc[NFFT / 2]) - 20 * std::log10(0.9)) < 0.5);
 }
 
+/// The AGC held through an over: what the receiver hears then (a click 50 dB
+/// over the noise) must not turn the gain down for what comes after.
+void test_agc_hold()
+{
+    auto after_click = [](bool hold) {
+        Receiver rx;
+        rx.agc = Agc::MID;
+        rx.volume = 1.0f;
+        rx.set_mode(Mode::USB, 200, 2800);
+        std::mt19937 rng(9);
+        std::normal_distribution<float> g(0.0f, 1e-4f);
+        double before = 0.0, after = 0.0;
+        for (int b = 0; b < 200; ++b) {    // 21 ms each: 2 s of noise, the click, 0.3 s on
+            std::vector<cfloat> iq(1024);
+            for (cfloat &v : iq)
+                v = cfloat(g(rng), g(rng));
+            if (b == 100)
+                for (size_t i = 0; i < 64; ++i)
+                    iq[i] += cfloat(0.03f, 0.0f);
+            rx.hold = hold && b >= 95 && b < 106;
+            double s = 0.0;
+            for (float v : rx.process(48000, std::move(iq)))
+                s += double(v) * v;
+            if (b >= 80 && b < 95)
+                before += s;
+            if (b >= 106 && b < 121)
+                after += s;
+        }
+        return 10.0 * std::log10(after / before);
+    };
+    const double pumped = after_click(false), held = after_click(true);
+    std::printf("     audio after a click: %+.1f dB with the AGC running, %+.1f dB held\n", pumped, held);
+    check("a click turns the running AGC down (the test is one)", pumped < -10.0);
+    check("AGC held through a click: the gain is as before", std::fabs(held) < 1.5);
+}
+
 int main()
 {
+    test_agc_hold();
     test_tx_telemetry();
     test_blanker();
     test_noise_reduction();
