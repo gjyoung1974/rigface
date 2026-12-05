@@ -53,7 +53,10 @@ inline bool is_qmx_device(const std::string &name_or_element)
 class AudioOut {
 public:
     /// `sink`: a GStreamer element description; empty for the default output.
-    explicit AudioOut(const std::string &sink = "");
+    /// `prompt`: for sound that answers a key (the CW sidetone), written a
+    /// little at a time as it is wanted: the sound system is asked to keep as
+    /// little waiting as it can, where it can be asked.
+    explicit AudioOut(const std::string &sink = "", bool prompt = false);
     ~AudioOut();
     AudioOut(const AudioOut &) = delete;
     AudioOut &operator=(const AudioOut &) = delete;

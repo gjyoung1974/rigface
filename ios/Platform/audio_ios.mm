@@ -313,7 +313,7 @@ std::vector<AudioDevice> audio_devices(bool)
 
 // ---- AudioOut ----------------------------------------------------------------
 
-AudioOut::AudioOut(const std::string &sink)
+AudioOut::AudioOut(const std::string &sink, bool /*prompt*/)
 {
     session();
     auto *o = new Out;

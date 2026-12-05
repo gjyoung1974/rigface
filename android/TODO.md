@@ -76,6 +76,9 @@ On the desktop, not on Android.
 - [ ] **Editing the CW memories** and the callsign they use.
 - [ ] **Transverters**: adding and editing them.
 - [ ] **S-meter calibration for the QMX**, and its value in the QMX settings.
+- [ ] **CW sidetone.** The core makes it (`set_sidetone`, `display.sidetone`)
+      and it is off here (`SIDETONE_DEFAULT` in `src/core.cpp`): it needs a
+      key, and its delay through this app's audio output wants hearing first.
 - [ ] **A CW key or paddle**: a USB serial adapter through the host API, a
       Bluetooth or MIDI key, or the QMX's own key jack only.
 - [ ] **Sample rate** for HPSDR radios (the desktop's `--rate`).
