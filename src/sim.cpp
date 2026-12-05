@@ -559,6 +559,10 @@ std::vector<MenuNode> qmx_menu()
         {"CW", 0, 0, "", {
             {"CW Keyer", 0, 0, "", {{"Keyer mode", 5, 3, "IAMBIC A", {}}, {"Keyer speed", 3, 2, "20", {}}}},
             {"Choose filters", 0, 0, "", {{"50", 7, 6, "ENABLED", {}}, {"100", 7, 6, "DISABLED", {}}}},
+            {"Messages", 0, 0, "", {{"Interval", 3, 3, "0", {}},
+                                    {"Message 1", 2, 50, "CQ CQ DE N0CALL N0CALL K", {}},
+                                    {"Message 2", 2, 50, "", {}},
+                                    {"Message 3", 2, 50, "TU 73", {}}}},
         }},
         {"System config", 0, 0, "", {
             {"CAT config", 0, 0, "", {{"MM Effect", 5, 7, "Immediate", {}}, {"Callsign", 2, 10, "N0CALL", {}}}},

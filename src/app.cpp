@@ -404,8 +404,11 @@ void Panel::build()
     gtk_box_append(GTK_BOX(r), new_label("CW", "rowcap", 0.0f));
     k_pitch = key("", [this] { cycle_pitch(); }, "PITCH");
     k_spot = key("ZERO-BEAT", [this] { zero_beat(); }, "SPOT");
-    for (const Key *k : {&k_pitch, &k_spot})
+    k_tone = key("", [this] { cycle_sidetone(); }, "SIDETONE");
+    for (const Key *k : {&k_pitch, &k_spot, &k_tone})
         gtk_box_append(GTK_BOX(r), k->button);
+    // scroll over SIDETONE: 5 a click, down to off
+    on_scroll(k_tone.button, [this](int d) { set_sidetone(display.sidetone + 5 * d); });
     gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_size_request(gap, 10, -1);
     gtk_box_append(GTK_BOX(r), gap);
@@ -669,6 +672,9 @@ void Panel::show()
     gtk_widget_set_sensitive(k_apf.button, cw);
     gtk_widget_set_sensitive(k_pitch.button, cw);
     gtk_widget_set_sensitive(k_spot.button, cw);
+    gtk_widget_set_sensitive(k_tone.button, cw);
+    set_label(k_tone.value, d.sidetone ? fmt("%d", d.sidetone) : "OFF");
+    set_class(k_tone.button, "on", cw && d.sidetone > 0);
     set_label(k_spot.value, d.spot);
     // the CW memories: the QMX's own keyer, in CW mode only
     gtk_widget_set_visible(cw_row, d.cw_memories);
@@ -1092,6 +1098,9 @@ void Panel::show_cw_keys()
     for (int i = 0; i < CW_MEMORIES && size_t(i) < cw_keys.size(); ++i) {
         set_label(cw_keys[size_t(i)].value, cw_memory_label(i));
         set_class(cw_keys[size_t(i)].button, "on", i == cw_memory_on());
+        // the radio's own messages: a key for each one it has, the rest are dead
+        gtk_widget_set_sensitive(cw_keys[size_t(i)].button,
+                                 !(cw_radio_memories() && qmx_radio()) || !cw_memory_text(i).empty());
     }
     set_label(k_wpm.value, fmt("%d", int(cfg["keyer_wpm"].integer(20))));
     set_class(k_cwstop.button, "on", cw_memory_on() >= 0);
@@ -1110,6 +1119,12 @@ void Panel::show_cw_memories()
     d.add("Callsign", call,
           "Stands in for {CALL} below. Sent by the QMX's own keyer in CW mode at the WPM "
           "key's speed; Esc or STOP ends it. Prosigns: [ BT, _ AR, < AS, > SK, = KN, # HH.");
+    GtkWidget *from_radio = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(from_radio), cw_radio_memories());
+    gtk_widget_set_halign(from_radio, GTK_ALIGN_START);
+    d.add("Use the radio's messages", from_radio,
+          "On: with a QMX, F1 to F8 send the messages stored in the radio (its Messages menu; "
+          "RADIO → QMX menu… edits them) in place of the ones below.");
     struct Line {
         GtkWidget *label, *text;
     };
@@ -1132,8 +1147,9 @@ void Panel::show_cw_memories()
     }
     GtkWidget *win = d.win;
     d.button("Cancel", false, [win] { gtk_window_destroy(GTK_WINDOW(win)); });
-    d.button("Save", true, [this, win, call, lines] {
+    d.button("Save", true, [this, win, call, lines, from_radio] {
         cfg["cw_call"] = trim(gtk_editable_get_text(GTK_EDITABLE(call)));
+        set_cw_radio_memories(gtk_switch_get_active(GTK_SWITCH(from_radio)));
         Json::Array mem;
         for (const Line &l : *lines)
             mem.push_back(Json(Json::Array{Json(trim(gtk_editable_get_text(GTK_EDITABLE(l.label)))),

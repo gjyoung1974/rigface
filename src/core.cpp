@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -147,7 +148,7 @@ const char *const DEFAULTS = R"({
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true, "zoom": 1, "wf_sens": 1,
  "rec_dir": "",
  "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
- "cw_call": "", "band_rf": {}, "xvtr": [],
+ "cw_call": "", "cw_mem_radio": false, "band_rf": {}, "xvtr": [],
  "spots_pota": false, "spots_cluster": "", "spots_call": "", "spots_age": 15,
  "cw_mem": [["CQ", "CQ CQ DE {CALL} {CALL} K"], ["CQ POTA", "CQ POTA DE {CALL} {CALL} K"],
             ["599 TU", "TU 5NN"], ["AGN?", "AGN?"], ["CALL", "{CALL}"], ["QRZ?", "QRZ?"],
@@ -155,6 +156,26 @@ const char *const DEFAULTS = R"({
 })";
 
 const int CW_SPEEDS[] = {12, 15, 18, 20, 22, 25, 28, 30, 35};
+
+// The CW sidetone is written TONE_LEAD ahead of the clock, TONE_BLOCK at a
+// time, so a key's change is heard that much later (and what the sound system
+// adds), each one by the same amount. The lead has to cover what the sound
+// system takes at a time (10 ms where it can be asked, see AudioOut): with
+// less it runs dry and makes up the difference itself, with a gap in the
+// tone. The phone and tablet's own output waits for 40 ms to queue up before
+// it plays.
+#if defined(__ANDROID__) || defined(RIGFACE_SIM_THREAD)
+constexpr double TONE_LEAD = 0.060;
+constexpr int SIDETONE_DEFAULT = 0;        // no key for it there yet
+#else
+constexpr double TONE_LEAD = 0.020;
+constexpr int SIDETONE_DEFAULT = 40;
+#endif
+constexpr size_t TONE_BLOCK = AUDIO_RATE / 500;        // 2 ms
+constexpr double TONE_HANG = 1.0;          // seconds of silence written after the last element
+constexpr double TONE_REST_EVERY = 10.0;   // seconds between letting the stream run dry ...
+constexpr double TONE_REST = 0.25;         // ... for this long
+const int SIDETONE_LEVELS[] = {0, 25, 50, 75, 100};
 
 const char *band_of(double freq)
 {
@@ -507,6 +528,7 @@ PanelCore::PanelCore(const Args &args_, Post post) : args(args_), cfg(load_confi
     open_audio();
     start_digi_audio();
     dsp_thread_ = std::thread(&PanelCore::dsp_loop, this);
+    tone_thread_ = std::thread(&PanelCore::tone_loop, this);
 }
 
 void PanelCore::start()
@@ -546,6 +568,13 @@ PanelCore::~PanelCore()
     q_cond_.notify_all();
     if (dsp_thread_.joinable())
         dsp_thread_.join();
+    {
+        std::lock_guard<std::mutex> g(tone_lock_);
+        tone_stop_ = true;
+    }
+    tone_cond_.notify_all();
+    if (tone_thread_.joinable())
+        tone_thread_.join();
 }
 
 // ---- state -> radio / display -------------------------------------------------------
@@ -664,6 +693,18 @@ void PanelCore::apply_all()
     rx.anf = anf;
     rx.apf = apf;
     rx.cw_pitch = pitch;
+    // the sidetone is the pitch too: a station zero-beaten by ear is on the dial
+    const int sidetone = int(std::clamp<int64_t>(cfg["sidetone"].integer(SIDETONE_DEFAULT), 0, 100));
+    tone.pitch = pitch;
+    tone.level = float(sidetone * sidetone / 20000.0);   // 100: half of full scale
+    // in CW the stream is kept going, so the first dit is as prompt as the rest
+    if (const bool armed = cw && radio && tone_on_; armed != tone_armed_) {
+        {
+            std::lock_guard<std::mutex> g(tone_lock_);
+            tone_armed_ = armed;
+        }
+        tone_cond_.notify_one();
+    }
     apply_radio();
 
     Display &d = display;
@@ -683,6 +724,7 @@ void PanelCore::apply_all()
     d.apf = apf;
     d.apf_live = apf_live;
     d.pitch = pitch;
+    d.sidetone = sidetone;
     d.freq = vfo()["freq"].integer();
     d.cur = int(cfg["cur"].integer());
     d.split = split();
@@ -907,6 +949,26 @@ void PanelCore::cycle_pitch(int dir)
     set_cw_pitch(next);
 }
 
+void PanelCore::set_sidetone(int level)
+{
+    cfg["sidetone"] = std::clamp(level, 0, 100);
+    open_tone();
+    apply_all();
+}
+
+void PanelCore::cycle_sidetone()
+{
+    // OFF and four levels, wrapping; off the marks goes to the next one up
+    const int now = int(cfg["sidetone"].integer(SIDETONE_DEFAULT));
+    int next = 0;
+    for (int level : SIDETONE_LEVELS)
+        if (level > now) {
+            next = level;
+            break;
+        }
+    set_sidetone(next);
+}
+
 std::optional<double> PanelCore::zero_beat(std::optional<double> hz, double tol)
 {
     if (vfo_mode() != Mode::CW || !now.live || spot_.empty() || spot_frames_ < 6
@@ -1127,7 +1189,10 @@ void PanelCore::set_tx(bool on, bool tune)
             }
         }
         tune_key_ = tune;
+        if (!tune && vfo_mode() == Mode::CW)
+            tone_key(true);                // TUNE is a carrier to adjust things by, not sending
     } else {
+        tone_key(false);
         mic->stop();
         if (digi_mic_)
             digi_mic_->stop();
@@ -1259,6 +1324,13 @@ void PanelCore::disconnect()
     }
     if (old)
         old->close();
+    {
+        std::lock_guard<std::mutex> g(tone_lock_);
+        tone.clear();                      // whatever was still to be sent went with the radio
+        text_end_ = 0.0;
+    }
+    radio_mem_.clear();                    // another radio has its own messages
+    radio_mem_state_ = MEM_UNREAD;
     stop_sim();
     info.reset();
     status = "Not connected";
@@ -1311,6 +1383,7 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
                     on_split(same, on, tx);
             });
         };
+        q->on_cw = [this](const std::string &text, int wpm) { tone_text(text, wpm); };
         const std::string in = !audio_in.empty() ? audio_in : cfg["qmx_audio_in"].str();
         const std::string out = !audio_out.empty() ? audio_out : cfg["qmx_audio_out"].str();
         // plain "qmx" means the port chosen in the QMX settings (or the first one found)
@@ -1531,8 +1604,116 @@ void PanelCore::on_paddle(bool down)           // the paddle's thread
         r = radio;
     }
     // only in CW, and not over the panel's own transmission; key up always goes through
-    if (r && (!down || (!tx_on && r->mode() == Mode::CW)))
-        r->cw_key(down);
+    if (r && (!down || (!tx_on && r->mode() == Mode::CW))) {
+        if (r->cw_key(down) || !down)      // a key the radio refused makes no tone either
+            tone_key(down);
+    } else if (!down) {
+        tone_key(false);
+    }
+}
+
+// ---- CW sidetone ------------------------------------------------------------------------
+
+/// The sidetone's own stream to the speaker, so that it mixes with whatever
+/// else is playing and nothing queues in front of it. Open while the sidetone
+/// is on, whatever the mode: opening it takes longer than a dit.
+void PanelCore::open_tone()
+{
+    std::unique_ptr<AudioOut> out;
+    if (cfg["sidetone"].integer(SIDETONE_DEFAULT) > 0 && !closed_) {
+        if (tone_on_)
+            return;
+        try {
+            out = std::make_unique<AudioOut>(speaker_, true);
+        } catch (const AudioError &e) {
+            std::fprintf(stderr, "no CW sidetone: %s\n", e.what());
+        }
+    }
+    {
+        std::lock_guard<std::mutex> g(tone_lock_);
+        tone_out_.swap(out);
+        tone_on_ = tone_out_ != nullptr;
+        if (!tone_on_) {
+            tone.clear();
+            text_end_ = 0.0;
+        }
+    }
+    if (out)
+        out->close();
+}
+
+void PanelCore::tone_key(bool down)            // any thread
+{
+    if (down && !tone_on_)
+        return;
+    // a block more than the lead: later than anything already written
+    tone.key(down, monotonic() + TONE_LEAD + double(TONE_BLOCK) / AUDIO_RATE);
+    {
+        std::lock_guard<std::mutex> g(tone_lock_);
+    }
+    tone_cond_.notify_one();
+}
+
+/// Text the QMX's keyer was just given (a CW memory): the same Morse here, at
+/// the same speed and after what was given before, as the radio sends it. The
+/// radio does not say when each element starts, so the two are not in step
+/// to the millisecond, and nobody hears both.
+void PanelCore::tone_text(const std::string &text, int wpm)    // the radio's thread
+{
+    if (!tone_on_)
+        return;
+    {
+        std::lock_guard<std::mutex> g(tone_lock_);
+        const double start = std::max(text_end_, monotonic() + TONE_LEAD + double(TONE_BLOCK) / AUDIO_RATE);
+        tone.keys(start, qmx::cw_edges(text, wpm));
+        text_end_ = start + qmx::cw_seconds(text, wpm);
+    }
+    tone_cond_.notify_one();
+}
+
+/// Writes the sidetone, TONE_BLOCK at a time and TONE_LEAD ahead of the
+/// clock: while there is any and for TONE_HANG after it, and in CW mode all
+/// the time, as silence. A stream that has stopped takes a moment to start,
+/// which would make the first dit of an over late and short.
+///
+/// The sound card's clock is not this one: what waits in the sound system
+/// slowly grows or shrinks. So every so often, when nothing has been keyed for
+/// a while, the stream is left to run dry and starts again from nothing.
+void PanelCore::tone_loop()
+{
+    std::vector<float> block(TONE_BLOCK);
+    double at = 0.0;                       // the time of the next sample to be written
+    double busy = 0.0;                     // when there was last a tone, or one to come
+    double rested = 0.0;                   // when the stream was last left to run dry
+    bool running = false;
+    std::unique_lock<std::mutex> g(tone_lock_);
+    for (;;) {
+        if (running)
+            tone_cond_.wait_for(g, std::chrono::milliseconds(2), [this] { return tone_stop_; });
+        else
+            tone_cond_.wait(g, [this] { return tone_stop_ || tone_armed_ || !tone.idle(); });
+        if (tone_stop_)
+            return;
+        const double now = monotonic();
+        const bool idle = tone.idle();
+        if (!idle)
+            busy = now;
+        if (!running)                      // starting from nothing
+            at = rested = now;
+        running = tone_armed_ || now - busy < TONE_HANG;
+        if (idle && now - busy > 0.5 && now - rested > TONE_REST_EVERY) {
+            rested = now;
+            at = now + TONE_REST;          // nothing is written until then
+        } else if ((!idle && now - rested < TONE_REST && at > now + TONE_LEAD + 0.05)
+                   || now - at > 0.25) {
+            at = now;                      // keyed while resting; or held up: no burst to catch up
+        }
+        for (; running && at < now + TONE_LEAD; at += double(TONE_BLOCK) / AUDIO_RATE) {
+            tone.render(at, block.data(), TONE_BLOCK);
+            if (tone_out_)
+                tone_out_->write(block.data(), TONE_BLOCK);
+        }
+    }
 }
 
 // ---- the QMX's own features ------------------------------------------------------------
@@ -1542,8 +1723,67 @@ std::shared_ptr<QmxRadio> PanelCore::qmx_radio() const
     return std::dynamic_pointer_cast<QmxRadio>(radio);
 }
 
+bool PanelCore::radio_mem_in_use() const
+{
+    return cw_radio_memories() && qmx_radio() != nullptr;
+}
+
+void PanelCore::set_cw_radio_memories(bool on)
+{
+    if (on == cw_radio_memories())
+        return;
+    cfg["cw_mem_radio"] = on;
+    cw_error.clear();
+    if (on)
+        radio_mem_state_ = MEM_UNREAD;     // tick() reads them
+    show_cw_keys();
+}
+
+void PanelCore::read_radio_memories()
+{
+    const std::shared_ptr<QmxRadio> q = qmx_radio();
+    if (!q || !q->streaming || radio_mem_state_ == MEM_READING)
+        return;
+    radio_mem_state_ = MEM_READING;
+    auto reader = std::make_shared<qmx::MessageReader>();
+    std::weak_ptr<Radio> weak = q;
+    // whichever way it ends, for the radio that was asked and no other
+    const auto done = [this, weak, reader](bool ok) {
+        if (weak.lock() != radio)
+            return;
+        radio_mem_.clear();
+        for (const std::string &m : reader->messages)
+            if (const std::string text = qmx::cw_text(m); !text.empty())
+                radio_mem_.push_back(text);
+        radio_mem_state_ = MEM_READ;       // not asked again until something changes
+        if (!cw_radio_memories())
+            return;
+        cw_error = !ok ? "CW memories: the radio's messages could not be read"
+                   : radio_mem_.empty() ? "CW memories: the radio has no messages stored" : "";
+        if (cw_error.empty()) {
+            const size_t n = radio_mem_.size();
+            notice = fmt("CW memories: %zu message%s from the radio", n, n == 1 ? "" : "s");
+            if (n > CW_MEMORIES)
+                notice += fmt(", the first %d on the keys", CW_MEMORIES);
+            notice_until = monotonic() + 4.0;
+        }
+        show_cw_keys();
+        show_status();
+    };
+    q->post(
+        [idle = idle_, reader, done](QmxRadio::Cat &cat) {
+            if (reader->step(cat.query))
+                return true;
+            idle([done] { done(true); });
+            return false;
+        },
+        [idle = idle_, done] { idle([done] { done(false); }); });
+}
+
 std::string PanelCore::cw_memory_label(int n)
 {
+    if (radio_mem_in_use())
+        return size_t(n) < radio_mem_.size() ? radio_mem_[size_t(n)].substr(0, 8) : "";
     const Json &m = cfg.get("cw_mem").at(size_t(n));
     const std::string label = trim(m.at(0).str());
     return !label.empty() ? label : trim(m.at(1).str()).substr(0, 8);
@@ -1551,6 +1791,8 @@ std::string PanelCore::cw_memory_label(int n)
 
 std::string PanelCore::cw_memory_text(int n)
 {
+    if (radio_mem_in_use())
+        return size_t(n) < radio_mem_.size() ? radio_mem_[size_t(n)] : "";
     std::string text = cfg.get("cw_mem").at(size_t(n)).at(1).str();
     const std::string call = trim(cfg["cw_call"].str());
     for (size_t at; (at = text.find("{CALL}")) != std::string::npos;)
@@ -1563,7 +1805,8 @@ bool PanelCore::send_cw_memory(int n)
     const std::shared_ptr<QmxRadio> q = qmx_radio();
     if (n < 0 || n >= CW_MEMORIES || !q || !q->streaming || vfo_mode() != Mode::CW || tx_on)
         return false;
-    if (cfg.get("cw_mem").at(size_t(n)).at(1).str().find("{CALL}") != std::string::npos
+    if (!radio_mem_in_use()
+        && cfg.get("cw_mem").at(size_t(n)).at(1).str().find("{CALL}") != std::string::npos
         && trim(cfg["cw_call"].str()).empty()) {
         cw_error = "CW memories: set your callsign (RADIO → CW memories…)";
         return false;
@@ -1669,6 +1912,8 @@ void PanelCore::write_qmx_menu(const std::vector<std::pair<qmx::MenuItem, std::s
                 for (qmx::MenuItem &m : qmx_menu)
                     if (auto v = values.find(m.path); v != values.end())
                         m.value = v->second;
+                if (radio_mem_state_ == MEM_READ)
+                    radio_mem_state_ = MEM_UNREAD;     // a message may be among them
                 done(values, refused);
             });
             return false;
@@ -1729,6 +1974,16 @@ void PanelCore::open_audio()
         audio.swap(out);
     }
     out.reset();                           // the old one, outside the lock
+    if (speaker_ != sink || !tone_on_) {   // the sidetone goes where the speaker is
+        speaker_ = sink;
+        {
+            std::lock_guard<std::mutex> g(tone_lock_);
+            tone_out_.swap(out);
+            tone_on_ = false;
+        }
+        out.reset();
+        open_tone();
+    }
     if (mic)
         mic->stop();
     mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); }, source);
@@ -2274,6 +2529,8 @@ bool PanelCore::tick()
         cw_mem_on_ = -1;
         show_cw_keys();
     }
+    if (live && q && cw_radio_memories() && radio_mem_state_ == MEM_UNREAD)
+        read_radio_memories();
     if (live) {
         if (rx.rate == display.rate) {
             std::vector<float> power = rx.spectrum();
@@ -2365,6 +2622,7 @@ void PanelCore::shutdown()
         if (audio)
             audio->close();
     }
+    open_tone();                           // closed_: shuts it
     save_config();
 }
 

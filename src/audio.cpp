@@ -24,6 +24,22 @@ void init()
     std::call_once(once, [] { gst_init(nullptr, nullptr); });
 }
 
+/// `sink` with a PulseAudio (or PipeWire) sink's buffer made short, for sound
+/// that answers a key: 10 ms at a time and 40 ms at most, where the speaker's
+/// own stream has 20 and 80. Other sinks are left as they are.
+std::string prompt_sink(const std::string &sink)
+{
+    if (sink.rfind("pulsesink", 0) != 0)
+        return sink;
+    std::string out = sink;
+    for (const char *key : {" buffer-time=", " latency-time="})
+        for (size_t at; (at = out.find(key)) != std::string::npos;) {
+            const size_t end = out.find(' ', at + 1);
+            out.erase(at, end == std::string::npos ? std::string::npos : end - at);
+        }
+    return out + " buffer-time=40000 latency-time=10000";
+}
+
 std::string default_sink()
 {
     if (GstElementFactory *f = gst_element_factory_find("pulsesink")) {
@@ -311,13 +327,14 @@ std::optional<int> audio_devices_child([[maybe_unused]] int argc, [[maybe_unused
 
 // ---- AudioOut ----------------------------------------------------------------
 
-AudioOut::AudioOut(const std::string &sink)
+AudioOut::AudioOut(const std::string &sink, bool prompt)
 {
     init();
+    const std::string to = sink.empty() ? default_sink() : sink;
     pipe_ = launch("appsrc name=src format=time is-live=true "
                    "caps=audio/x-raw,format=S16LE,rate=" + std::to_string(AUDIO_RATE)
                    + ",channels=1,layout=interleaved ! audioconvert ! audioresample ! "
-                   + (sink.empty() ? default_sink() : sink));
+                   + (prompt ? prompt_sink(to) : to));
     src_ = gst_bin_get_by_name(GST_BIN(pipe_), "src");
     gst_element_set_state(pipe_, GST_STATE_PLAYING);
     // A pipewiresink that has its format and no buffer yet waits for one in
