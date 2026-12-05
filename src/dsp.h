@@ -163,14 +163,20 @@ double apf_q(int level);
 /// the two sides are not: `a` is that correlation, followed over a few seconds,
 /// and the output is z - a conj(z).
 ///
-/// Pairs of bins about as strong as each other are left out of the estimate:
-/// that is a tone picked up after the mixer (in I or Q alone), not a signal
-/// and its copy, and would pull `a` far off.
+/// Two things are left out of the estimate, as either would pull `a` far off:
+/// - pairs of bins about as strong as each other: a tone picked up after the
+///   mixer (in I or Q alone), not a signal and its copy;
+/// - steady carriers: a QMX's own spurs come with copies 20 to 26 dB down that
+///   have nothing to do with the balance of what the antenna brings (36 to 43
+///   dB, measured on the air), and one of them is often the strongest thing
+///   there. A spur is as steady as a line can be; speech, CW and FT8 are not.
 class IqBalance {
 public:
     explicit IqBalance(int rate = 48000);
     void reset();
-    void process(cfloat *x, size_t n);      // in place
+    /// In place. learn = false: correct with the estimate there is, and leave
+    /// it alone (the radio is being tuned: nothing is steady then).
+    void process(cfloat *x, size_t n, bool learn = true);
     cfloat coef() const { return a_; }
 
     static constexpr int N = 1024;
@@ -180,7 +186,11 @@ private:
     int rate_;
     std::vector<cfloat> buf_;               // the frame being collected
     std::vector<float> win_;
+    std::vector<double> mean_, mean2_;      // each bin's power and its square, over 0.7 s
+    bool learn_ = true;
+    int frames_ = 0;                        // since reset(): nothing is known to be steady at first
     double num_re_ = 0.0, num_im_ = 0.0, den_ = 0.0;
+    double seen_ = 0.0;                     // signal power the estimate rests on, over the noise
     cfloat a_{0.0f, 0.0f};
 };
 

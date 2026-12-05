@@ -490,7 +490,7 @@ void test_iq_balance()
     const std::complex<double> a(0.045, -0.025);   // as a QMX: the copy 26 dB down
     std::mt19937 rng(11);
     std::normal_distribution<double> g(0.0, 1e-4);
-    auto copy_db = [&](bool correct, bool pickup) {
+    auto copy_db = [&](bool correct, bool pickup, bool spur = false) {
         IqBalance bal;
         const size_t n = 48000 * 12, tail = 48000 * 2;
         double sig_re = 0, sig_im = 0, img_re = 0, img_im = 0;
@@ -499,10 +499,16 @@ void test_iq_balance()
             blk.assign(1024, cfloat());
             for (size_t i = 0; i < 1024; ++i) {
                 const double t = double(at + i) / 48000.0;
-                std::complex<double> x = std::polar(0.01, TWO_PI_T * 5000.0 * t)        // a signal 5 kHz up
-                                         + std::polar(0.003, -TWO_PI_T * 9000.0 * t)   // another, 9 kHz down
+                // keyed, as CW: a steady carrier is taken for one of the radio's own
+                const double key1 = std::fmod(t, 0.31) < 0.2 ? 1.0 : 0.3, key2 = std::fmod(t, 0.47) < 0.25 ? 1.0 : 0.2;
+                std::complex<double> x = std::polar(0.01 * key1, TWO_PI_T * 5000.0 * t)        // a signal 5 kHz up
+                                         + std::polar(0.003 * key2, -TWO_PI_T * 9000.0 * t)   // another, 9 kHz down
                                          + std::complex<double>(g(rng), g(rng));
                 std::complex<double> z = x + a * std::conj(x);
+                if (spur) {                 // the radio's own: stronger, steady, its copy another matter
+                    const std::complex<double> s = std::polar(0.03, -TWO_PI_T * 7000.0 * t);
+                    z += s + std::complex<double>(-0.05, 0.04) * std::conj(s);
+                }
                 if (pickup)                 // after the mixer, in I alone: both sides alike
                     z += 0.02 * std::cos(TWO_PI_T * 1500.0 * t);
                 blk[i] = cfloat(float(z.real()), float(z.imag()));
@@ -526,6 +532,9 @@ void test_iq_balance()
     check("uncorrected, the copy is 26 dB down (the test is one)", raw > -27.0 && raw < -25.0);
     check("I/Q balance takes the copy 20 dB further down", fixed < raw - 20.0);
     check("... also with a tone picked up after the mixer", with_tone < raw - 20.0);
+    const double with_spur = copy_db(true, false, true);
+    std::printf("     ... and %.1f dB beside a stronger spur with a copy of its own\n", with_spur);
+    check("... and beside one of the radio's own spurs, stronger and with another copy", with_spur < raw - 20.0);
 }
 
 int main()

@@ -201,8 +201,11 @@ demodulates it here. What is different from an HPSDR radio:
 - The radio's own noise in the middle of the I/Q (within 500 Hz of its LO) is
   filtered out, and the scope shows the noise beside it there instead.
 - The I/Q balance is corrected from the signals themselves: uncorrected, each
-  signal has a copy some 25 dB down at the same distance on the other side of
-  the centre. `"qmx_iq_balance": false` in the settings file turns that off.
+  signal has a copy 36 to 43 dB down at the same distance on the other side of
+  the centre (corrected, 50 dB or more). The radio's own spurs are steady
+  carriers with copies only 20 to 26 dB down; those are not signals, are left
+  out of the correction and keep their copies. `"qmx_iq_balance": false` in
+  the settings file turns the correction off.
 - Tuning or changing mode with the radio's own knobs is followed here. The
   panel drives VFO A in simplex; its A/B keys are its own two VFOs.
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
