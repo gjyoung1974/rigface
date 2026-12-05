@@ -32,6 +32,7 @@
 #include "radio.h"
 #include "rigctl.h"
 #include "spot_feed.h"
+#include "wav.h"
 
 namespace rigface {
 
@@ -95,6 +96,8 @@ std::string fmt_step(int hz);
 std::string fmt_width(double lo, double hi);
 /// Scope trace smoothing: the name of AVG setting 0..2.
 const char *avg_name(int avg);
+/// Waterfall sensitivity: the name of WF setting 0..3.
+const char *wf_sens_name(int sens);
 /// The directory this program is in, with its closing '/'; empty if unknown.
 std::string exe_dir();
 /// Seconds since 1970.
@@ -127,7 +130,12 @@ struct Display {
     double avg_weight = 0.45;              // ... and the weight of each new frame
     bool floor_auto = true;
     int step = 100;                        // Hz
-    int rate = 192000;                     // sample rate: the scope's span
+    int rate = 192000;                     // sample rate: the scope's span ...
+    int zoom = 1;                          // ... of which it shows 1/zoom,
+    int span = 192000;                     // which is this many Hz,
+    int focus = 0;                         // with its middle here, Hz from the centre of the I/Q
+    int wf_sens = 1;                       // waterfall sensitivity 0..3 ...
+    double wf_range = 60.0;                // ... and the dB its colours span
     std::string band;                      // the band key that is lit, or ""
     bool cw_memories = false;              // the CW memory keys apply (QMX in CW)
     bool tx = false;                       // transmitting, whoever keyed it
@@ -197,6 +205,14 @@ public:
     void cycle_agc();
     void cycle_step();
     void cycle_span();
+    /// Scope zoom: 1, 2, 4 or 8 times, about the dial. set_zoom() takes the
+    /// nearest of those.
+    void cycle_zoom();
+    void set_zoom(int zoom);
+    /// Waterfall sensitivity 0..3 (LOW, MID, HIGH, MAX): how few dB its
+    /// colours span, so how bright a weak signal is.
+    void cycle_wf_sens();
+    void set_wf_sens(int sens);
     void swap_vfo();
     void copy_vfo();
     /// Split: receive on the current VFO, transmit on the other one.
@@ -297,6 +313,19 @@ public:
     static bool digi_audio_possible();
     std::string digi_audio_error;          // why they are not there, if asked for
 
+    // ---- recording the received audio
+    /// Start a WAV file in `dir` (made if it is not there), named for the time,
+    /// the frequency and the mode: what the speaker plays, at a fixed level
+    /// whatever the volume, and silence while transmitting. False, with a
+    /// notice on the status line, if the file could not be made.
+    bool start_recording(const std::string &dir);
+    /// Finish the file; a notice says where it is.
+    void stop_recording();
+    bool recording() const { return rec_ != nullptr; }
+    double recording_seconds() const { return rec_ ? rec_->seconds() : 0.0; }
+    /// The file being written, or the last one written.
+    std::string recording_path;
+
     // ---- spots: POTA and a DX cluster, flags on the scope
     /// (Re)start the feeds as the settings say (spots_pota, spots_cluster).
     void start_spots();
@@ -370,6 +399,7 @@ public:
     std::unique_ptr<AudioOut> digi_out_;   // "Rigface receive"; replaced only under audio_lock_
     std::unique_ptr<MicIn> digi_mic_;      // "Rigface transmit"
     int loopbacks_[2] = {0, 0};            // the pw-loopback processes that make them
+    std::unique_ptr<WavWriter> rec_;       // the recording; replaced only under audio_lock_
 
 protected:
     // ---- what a front end draws. Each is called on the main thread.

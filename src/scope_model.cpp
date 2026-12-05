@@ -73,12 +73,20 @@ void ScopeModel::clear()
 
 bool ScopeModel::push(const std::vector<float> &power)
 {
-    const size_t group = power.size() / BINS;
-    if (!group)
+    const long n = long(power.size());
+    const int z = std::max(1, zoom);
+    if (n < BINS || rate <= 0)
         return false;
-    std::vector<double> p(BINS);
-    for (int i = 0; i < BINS; ++i)
-        p[i] = *std::max_element(power.begin() + i * group, power.begin() + (i + 1) * group);
+    // the part on display: n / zoom bins, each column the strongest of its own
+    const double width = double(n) / z;
+    const double first = double(n) / 2 + focus / (double(rate) * z) * double(n) - width / 2;
+    std::vector<double> p(BINS, 0.0);
+    for (int i = 0; i < BINS; ++i) {
+        const long b0 = std::lround(first + width * i / BINS);
+        const long b1 = std::max(b0 + 1, std::lround(first + width * (i + 1) / BINS));
+        for (long b = std::max(0L, b0); b < std::min(n, b1); ++b)
+            p[i] = std::max(p[i], double(power[size_t(b)]));
+    }
     if (!avg_) {
         avg_ = p;
     } else {
@@ -107,7 +115,7 @@ bool ScopeModel::push(const std::vector<float> &power)
     if (++tick_ % 2 == 0) {
         std::memmove(wf_.data() + BINS, wf_.data(), size_t(WF_ROWS - 1) * BINS * sizeof(uint32_t));
         for (int i = 0; i < BINS; ++i) {
-            const double v = ((*db)[i] - (floor - WF_BELOW)) * (255 / 60.0);
+            const double v = ((*db)[i] - (floor - WF_BELOW)) * (255 / std::clamp(wf_range, 10.0, 120.0));
             wf_[i] = lut_[size_t(std::max(0.0, std::min(255.0, v)))];
         }
         return true;
