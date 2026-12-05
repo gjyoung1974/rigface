@@ -80,6 +80,9 @@ On the desktop, not on the iPad.
       already in the settings file get their band keys.
 - [ ] **S-meter calibration for the QMX** (`calibrate_smeter`), and its
       calibration value in the QMX settings.
+- [ ] **CW sidetone.** The core makes it (`set_sidetone`, `display.sidetone`)
+      and it is off here (`SIDETONE_DEFAULT` in `src/core.cpp`): it needs a
+      key, and its delay through this app's audio output wants hearing first.
 - [ ] **A CW key or paddle.** The desktop reads one from a serial adapter,
       which iPadOS does not have: it needs another way in (a second driver, a
       Bluetooth or MIDI key, or the QMX's own key jack only).

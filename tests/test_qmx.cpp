@@ -2,8 +2,10 @@
 // a pretend menu (replies as in the CAT manual's examples); no radio needed.
 //
 //   make test
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -158,10 +160,64 @@ int main()
           menu_set_commands(items.back(), "") == std::vector<std::string>({"MM4= "}));
     check("empty number left alone", menu_set_commands(items[3], "") == std::vector<std::string>({"MM0|0|1="}));
 
+    // ---- the messages stored in the radio: found wherever their menu is, nothing else read
+    {
+        FakeMenu with;
+        with.replies = {{"MM0?", "0|0|Audio"}, {"MM0|0?", "4|0|Volume"},
+                             {"MM1?", "0|0|CW"}, {"MM1|0?", "5|3|Keyer mode"},
+                             {"MM1|1?", "0|0|Messages"}, {"MM1|1|0?", "3|3|Interval"},
+                             {"MM1|1|1?", "2|50|Message 1"}, {"MM1|1|1", "CQ CQ DE K1ABC K"},
+                             {"MM1|1|2?", "2|50|Message 2"}, {"MM1|1|2", ""},
+                             {"MM1|1|3?", "2|50|Message 3"}, {"MM1|1|3", "TU 73"},
+                             {"MM1|2?", "0|0|After"}, {"MM1|2|0?", "2|10|Callsign"},
+                             {"MM2?", "0|0|Band config.[16]"}, {"MM3?", "2|10|Callsign"}};
+        MessageReader mr;
+        int n = 0;
+        while (mr.step(std::ref(with)) && n < 100)
+            ++n;
+        check("radio messages found", mr.messages == std::vector<std::string>({"CQ CQ DE K1ABC K", "", "TU 73"}));
+        const auto asked = [&with](const std::string &cmd) {
+            return std::find(with.asked.begin(), with.asked.end(), cmd) != with.asked.end();
+        };
+        check("radio messages: no other value read, and it stops after them",
+              !asked("MM0|0") && !asked("MM1|0") && !asked("MM1|2?") && !asked("MM2?") && n < 20);
+
+        FakeMenu without;                  // the menu of the tests above: no messages in it
+        without.replies = {{"MM0?", "0|0|Audio"}, {"MM0|0?", "4|0|Attack"}, {"MM1?", "2|10|Callsign"}};
+        MessageReader none;
+        n = 0;
+        while (none.step(std::ref(without)) && n < 100)
+            ++n;
+        check("a radio without messages", none.messages.empty() && n < 100);
+    }
+
     // ---- CW timing: PARIS is 50 units (a word gap included); 20 WPM is 60 ms a unit
     check("PARIS at 20 WPM", std::abs(cw_seconds("PARIS ", 20) - 3.0) < 1e-9);
     check("E at 12 WPM", std::abs(cw_seconds("E", 12) - 0.4) < 1e-9);
     check("slower is longer", cw_seconds("CQ DE K1ABC", 15) > cw_seconds("CQ DE K1ABC", 25));
+
+    // ---- the keying itself, for the sidetone: A is dit dah, N dah dit; 60 ms a unit
+    const auto near = [](const std::vector<double> &got, const std::vector<double> &want) {
+        if (got.size() != want.size())
+            return false;
+        for (size_t i = 0; i < got.size(); ++i)
+            if (std::abs(got[i] - want[i]) > 1e-9)
+                return false;
+        return true;
+    };
+    check("A at 20 WPM", near(cw_edges("A", 20), {0.0, 0.06, 0.12, 0.30}));
+    // the character gap is 3 units, the word gap 7; a leading space is the rest of one
+    check("AN at 20 WPM", near(cw_edges("AN", 20), {0.0, 0.06, 0.12, 0.30, 0.48, 0.66, 0.72, 0.78}));
+    check("A N at 20 WPM", near(cw_edges("A N", 20), {0.0, 0.06, 0.12, 0.30, 0.72, 0.90, 0.96, 1.02}));
+    check("a leading space waits", near(cw_edges(" E", 20), {0.24, 0.30}));
+    check("no text, no keying", cw_edges("", 20).empty() && cw_edges(" ", 20).empty());
+    {
+        const std::string text = "CQ CQ DE K1ABC K";
+        const std::vector<double> e = cw_edges(text, 25);
+        // ends one unit (the last element's gap) and a character gap of two more before cw_seconds
+        check("keying ends as cw_seconds says", e.size() % 2 == 0
+              && std::abs(e.back() + 3 * 1.2 / 25 - cw_seconds(text, 25)) < 1e-9);
+    }
 
     std::printf(failures ? "FAILED: %d check(s)\n" : "qmx cat test passed\n", failures);
     return failures ? 1 : 0;

@@ -3,9 +3,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "radio.h"
@@ -315,6 +317,44 @@ private:
     double phase_ = 0.0;
     std::vector<cfloat> ring_;              // the last NFFT samples sent
     size_t ring_pos_ = 0;
+};
+
+/// CW sidetone: a tone keyed on and off, for the speaker. Its edges are
+/// raised cosines EDGE long, as a transmitter shapes its keying, so it does
+/// not click.
+///
+/// The key's changes each carry a time, and take effect at the sample of that
+/// time: what the tone sounds like does not depend on when render() happens to
+/// be called, and text can be laid out ahead (keys()). key() and keys() from
+/// any thread; render() from one.
+class Sidetone {
+public:
+    static constexpr double EDGE = 0.005;   // seconds from silence to the full tone
+
+    explicit Sidetone(int rate = 48000);
+    std::atomic<int> pitch{int(CW_PITCH)};  // Hz
+    std::atomic<float> level{0.2f};         // the tone's amplitude, of full scale
+
+    /// Key down or up at time `at` (seconds on any one clock).
+    void key(bool down, double at);
+    /// Down at start + edges[0], up at start + edges[1], down at ... and so on.
+    void keys(double start, const std::vector<double> &edges);
+    /// Key up, now, and forget what was to come.
+    void clear();
+    /// The next n samples, the first of them at time t.
+    void render(double t, float *out, size_t n);
+    /// Silent, and nothing to come: render() would give zeros.
+    bool idle() const { return idle_; }
+
+private:
+    const int rate_;
+    mutable std::mutex lock_;
+    std::deque<std::pair<double, bool>> events_;   // by time
+    std::atomic<bool> idle_{true};
+    bool down_ = false;
+    double env_ = 0.0;                      // 0..1, along the edge
+    double phase_ = 0.0;
+    float gain_ = 0.0f;                     // follows `level`
 };
 
 }  // namespace rigface::dsp

@@ -980,4 +980,66 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
     return out;
 }
 
+// ---- CW sidetone -----------------------------------------------------------------
+
+Sidetone::Sidetone(int rate) : rate_(rate) {}
+
+void Sidetone::key(bool down, double at)
+{
+    std::lock_guard<std::mutex> g(lock_);
+    const auto later = [](double t, const std::pair<double, bool> &e) { return t < e.first; };
+    events_.insert(std::upper_bound(events_.begin(), events_.end(), at, later), {at, down});
+    idle_ = false;
+}
+
+void Sidetone::keys(double start, const std::vector<double> &edges)
+{
+    for (size_t i = 0; i < edges.size(); ++i)
+        key(i % 2 == 0, start + edges[i]);
+}
+
+void Sidetone::clear()
+{
+    std::lock_guard<std::mutex> g(lock_);
+    events_.clear();
+    down_ = false;                         // the edge down is still to be rendered
+    idle_ = env_ <= 0.0;
+}
+
+void Sidetone::render(double t, float *out, size_t n)
+{
+    std::lock_guard<std::mutex> g(lock_);
+    const double step = 1.0 / (EDGE * rate_);
+    const double turn = TWO_PI * double(pitch.load()) / rate_;
+    const float want = level;
+    for (size_t i = 0; i < n;) {
+        // the key as it is at sample i, and the sample at which it next changes
+        size_t until = n;
+        while (!events_.empty()) {
+            const double at = (events_.front().first - t) * rate_;
+            if (at > double(i)) {
+                if (at < double(n))
+                    until = size_t(std::ceil(at));
+                break;
+            }
+            down_ = events_.front().second;
+            events_.pop_front();
+        }
+        for (; i < until; ++i) {
+            env_ = down_ ? std::min(1.0, env_ + step) : std::max(0.0, env_ - step);
+            if (env_ <= 0.0) {
+                out[i] = 0.0f;
+                phase_ = 0.0;              // every element starts the same way
+                gain_ = want;
+                continue;
+            }
+            gain_ += (want - gain_) * 0.002f;   // a change of level while it sounds: no step
+            out[i] = float(gain_ * (0.5 - 0.5 * std::cos(M_PI * env_)) * std::sin(phase_));
+            phase_ += turn;
+        }
+        phase_ = pymod(phase_, TWO_PI);
+    }
+    idle_ = events_.empty() && !down_ && env_ <= 0.0;
+}
+
 }  // namespace rigface::dsp

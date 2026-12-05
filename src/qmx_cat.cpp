@@ -146,6 +146,27 @@ double cw_seconds(const std::string &text, int wpm)
     return units * 1.2 / std::max(wpm, 5);
 }
 
+std::vector<double> cw_edges(const std::string &text, int wpm)
+{
+    const double unit = 1.2 / std::max(wpm, 5);
+    std::vector<double> out;
+    int units = 0;
+    for (char c : text) {
+        if (c == ' ') {
+            units += 4;
+            continue;
+        }
+        for (const char *m = morse(c); *m; ++m) {
+            const int mark = *m == '.' ? 1 : 3;
+            out.push_back(units * unit);
+            out.push_back((units + mark) * unit);
+            units += mark + 1;
+        }
+        units += 2;
+    }
+    return out;
+}
+
 std::vector<std::string> split_bar(const std::string &text)
 {
     std::vector<std::string> out;
@@ -220,6 +241,46 @@ bool MenuReader::step(const Query &query)
         items.push_back(std::move(*it));
         if (descend)
             stack_.push_back({path + "|", depth + 1, 0});
+        return true;
+    }
+    return false;
+}
+
+MessageReader::MessageReader()
+{
+    stack_.push_back({"", 0, 0, false});
+}
+
+bool MessageReader::step(const Query &query)
+{
+    const auto named = [](const std::string &name, const char *word) {
+        std::string low;
+        for (char c : name)
+            low += char(std::tolower(static_cast<unsigned char>(c)));
+        return low.find(word) != std::string::npos;
+    };
+    while (!stack_.empty()) {
+        Level &lv = stack_.back();
+        const std::string path = lv.prefix + std::to_string(lv.next);
+        const std::optional<std::string> r =
+            lv.next < 64 && seen_ < MENU_MAX_ITEMS ? query("MM" + path + "?") : std::nullopt;
+        const std::optional<MenuItem> it = r ? parse_menu_item(*r) : std::nullopt;
+        if (!it) {                         // past the last item of this menu
+            const bool done = lv.messages || (!messages.empty() && stack_.size() == 1);
+            stack_.pop_back();
+            if (done && !messages.empty())
+                stack_.clear();            // they are all in the one menu
+            continue;
+        }
+        ++lv.next;
+        ++seen_;
+        if (it->type == MenuItem::STRING && (lv.messages || named(it->name, "message"))) {
+            messages.push_back(query("MM" + path).value_or(""));
+        } else if (it->type == MenuItem::SUBMENU && !it->columns && lv.depth + 1 < MENU_MAX_DEPTH) {
+            const int depth = lv.depth;    // lv may move once the stack grows
+            const bool in = lv.messages || named(it->name, "message");
+            stack_.push_back({path + "|", depth + 1, 0, in});
+        }
         return true;
     }
     return false;

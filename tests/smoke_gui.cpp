@@ -370,6 +370,18 @@ const std::vector<Step> STEPS = {
          check("PITCH key", p.rx.cw_pitch == 650 && p.scope->cw_pitch == 650
                                 && label(p.k_pitch.value) == "650 Hz");
          p.set_cw_pitch(600);
+         check("SIDETONE on to begin with, at the pitch", p.display.sidetone == 40 && p.tone.pitch == 600
+                                                              && label(p.k_tone.value) == "40"
+                                                              && gtk_widget_get_sensitive(p.k_tone.button));
+         p.cycle_sidetone();
+         check("SIDETONE key", p.display.sidetone == 50 && label(p.k_tone.value) == "50");
+         p.set_sidetone(0);
+         check("SIDETONE off", p.tone.level == 0.0f && label(p.k_tone.value) == "OFF"
+                                   && !gtk_widget_has_css_class(p.k_tone.button, "on"));
+         p.cycle_sidetone();
+         check("SIDETONE back on", p.cfg["sidetone"].integer() == 25
+                                       && gtk_widget_has_css_class(p.k_tone.button, "on"));
+         p.set_sidetone(40);
          p.toggle_floor();
          check("FLOOR HOLD", !p.scope->auto_floor && label(p.k_floor.value) == "HOLD");
          held_floor = p.scope->floor;
@@ -569,7 +581,7 @@ const std::vector<Step> STEPS = {
          p.on_paddle(true);                // as keyer::Paddle would, but in USB
      }},
     {500, [](Panel &p) {
-         check("CW key ignored outside CW mode", !p.ext_tx && !p.muted);
+         check("CW key ignored outside CW mode", !p.ext_tx && !p.muted && p.tone.idle());
          p.on_paddle(false);
          p.set_mode(Mode::CW);
      }},
@@ -579,10 +591,12 @@ const std::vector<Step> STEPS = {
          const size_t at = peak_bin(p);
          check("CW key: KD1 keys a carrier on the dial frequency", at >= 778 && at <= 788);
          check("CW key: panel shows TX", p.ext_tx && label(p.b_trx) == "TX (RADIO)" && p.muted);
+         check("CW key: sidetone sounds", !p.tone.idle());
          p.on_paddle(false);
      }},
     {1500, [](Panel &p) {
          check("CW key up: back to RX after the hang time", !p.ext_tx && !p.muted && label(p.b_trx) == "RX");
+         check("CW key up: sidetone ends", p.tone.idle());
          p.set_mode(Mode::USB);
          QmxSettings s = p.qmx_settings();
          check("CW key settings defaults", s.keyer_port.empty() && s.keyer_mode == keyer::Mode::IAMBIC_B
@@ -670,12 +684,30 @@ const std::vector<Step> STEPS = {
      }},
     {700, [](Panel &p) {
          check("long CW memory sending", p.qmx_radio()->cw_sending && p.ext_tx);
+         check("CW memory: sidetone sends it too", !p.tone.idle());
          key(p, "Escape");
      }},
     {1800, [](Panel &p) {
          // the radio finishes the word it has (nothing stops KY), then TX hangs 0.5 s;
          // the whole message would take 6.6 s
          check("Esc stops CW memory after the word", !p.qmx_radio()->cw_sending && !p.ext_tx);
+         p.set_cw_radio_memories(true);    // the messages stored in the radio instead
+     }},
+    {1500, [](Panel &p) {
+         check("radio's CW messages on the keys", p.cw_memory_text(0) == "CQ CQ DE N0CALL N0CALL K"
+                                                      && p.cw_memory_text(1) == "TU 73"
+                                                      && label(p.cw_keys[1].value) == "TU 73"
+                                                      && gtk_widget_get_sensitive(p.cw_keys[1].button)
+                                                      && !gtk_widget_get_sensitive(p.cw_keys[2].button)
+                                                      && p.cw_error.empty());
+         check("an empty key sends nothing", !p.send_cw_memory(2));
+         check("radio's CW message sent", p.send_cw_memory(1));
+     }},
+    {2600, [](Panel &p) {
+         check("radio's CW message done", !p.qmx_radio()->cw_sending && !p.ext_tx);
+         p.set_cw_radio_memories(false);
+         check("the panel's own memories again", p.cw_memory_text(0) == "CQ CQ DE K1ABC K1ABC K"
+                                                     && gtk_widget_get_sensitive(p.cw_keys[2].button));
          p.set_mode(Mode::USB);
          check("CW memories only in CW", !p.send_cw_memory(3) && !gtk_widget_get_visible(p.cw_row));
          p.read_qmx_menu([](bool ok) { menu_read = ok; });

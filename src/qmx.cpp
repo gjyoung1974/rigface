@@ -493,6 +493,7 @@ void QmxRadio::feed_cw(double now)
         return;
     }
     std::string chunk;
+    const int wpm = sent_wpm_ > 0 ? sent_wpm_ : 20;
     {
         std::lock_guard<std::mutex> g(cw_lock_);
         // CHUNK is well short of a quarter of the buffer, so it never
@@ -503,7 +504,6 @@ void QmxRadio::feed_cw(double now)
             // one word (a long one cut at CHUNK), its leading space with it
             const size_t word = cw_q_.find(' ', 1);
             chunk = qmx::cw_chunk(cw_q_, std::min(word == std::string::npos ? cw_q_.size() : word, CHUNK));
-            const int wpm = sent_wpm_ > 0 ? sent_wpm_ : 20;
             ky_done_ = std::max(ky_done_, now) + qmx::cw_seconds(chunk, wpm);
         }
         if (!chunk.empty() || hw_tx)
@@ -514,8 +514,11 @@ void QmxRadio::feed_cw(double now)
             cw_in_radio_ = false;          // idle, or a radio that never says KY2 (TS-480 mode)
         cw_sending = !cw_q_.empty() || cw_in_radio_;
     }
-    if (!chunk.empty())
+    if (!chunk.empty()) {
         set("KY " + chunk + ";");
+        if (on_cw)
+            on_cw(chunk, wpm);
+    }
 }
 
 // ---- jobs ------------------------------------------------------------------------

@@ -129,6 +129,10 @@ public:
     std::atomic<bool> cw_sending{false};
     /// The radio's keyer speed (KS), sent whenever it changes; 0 leaves it alone.
     std::atomic<int> cw_wpm{0};
+    /// Text just handed to the radio's keyer, which sends it at `wpm` after
+    /// what it already has (for a sidetone made here). From the radio's
+    /// thread; set before the radio is opened.
+    std::function<void(const std::string &text, int wpm)> on_cw;
 
     // ---- jobs with the CAT port to themselves
     struct Cat {

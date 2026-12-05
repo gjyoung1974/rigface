@@ -48,6 +48,11 @@ std::string cw_chunk(std::string &queue, size_t room);
 /// `wpm`, in seconds, counting the gap after each character.
 double cw_seconds(const std::string &text, int wpm);
 
+/// The keying of `text` at `wpm`: seconds from its start at which the key goes
+/// down, up, down ... (an even number of them). A leading space is the rest
+/// of a word gap, as in cw_seconds(), which is how long all of it takes.
+std::vector<double> cw_edges(const std::string &text, int wpm);
+
 /// One item of the configuration menu, as menu discovery (MM...?;) tells it.
 struct MenuItem {
     // 0-7 as in the CAT manual; 8 is not in it, but firmware 1_04_009 uses it
@@ -99,6 +104,30 @@ private:
     };
     std::vector<Level> stack_;
     std::map<int, std::vector<std::string>> lists_;
+};
+
+/// Finds the CW messages stored in the radio (its "Messages" menu: "Message
+/// 1" and so on) without reading the rest of the menu's values: it looks
+/// through the menu for text items in a menu named for messages, or named
+/// "Message ..." themselves, and stops once it is past them.
+class MessageReader {
+public:
+    MessageReader();
+    /// Look at the next item; false once the messages are read, or there are none.
+    bool step(const Query &query);
+
+    /// As the radio has them, in its order; one never filled in is empty.
+    std::vector<std::string> messages;
+
+private:
+    struct Level {
+        std::string prefix;
+        int depth;
+        int next;
+        bool messages;                     // a menu named for messages
+    };
+    std::vector<Level> stack_;
+    int seen_ = 0;
 };
 
 constexpr int MENU_MAX_DEPTH = 4;
