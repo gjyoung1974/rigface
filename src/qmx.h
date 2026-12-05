@@ -153,6 +153,7 @@ private:
     void follow_panel(double now);
     void take_radio_vfo();
     void follow(double now, std::optional<long long> f, std::optional<long long> md);
+    void follow_split(bool on);
     void read_status(double now);
     void keyed(double now, bool tx);
     void feed_cw(double now);
@@ -187,6 +188,7 @@ private:
     bool split_b_ = false;                 // ... on VFO B (FB, FT2): same band only
     bool has_ft_ = true;                   // the radio takes FT2; false: move VFO A per over
     bool check_ft_ = false;                // read FT back once to find out
+    std::optional<bool> radio_split_;      // split as IF; last said, receiving
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
     double t_hw_ = 0.0;                    // last time IF / TQ said keyed at the radio
     bool has_if_ = true;                   // the radio answers IF; else TQ; and FA; MD;

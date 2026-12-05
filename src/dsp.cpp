@@ -695,7 +695,8 @@ std::vector<float> Receiver::run_agc(std::vector<float> a)
         g = 300.0;
     } else {
         const double decay = std::exp(-(double(a.size()) / FS) / agc_tau(mode));
-        env_ = std::max({peak, env_ * decay, 1e-9});
+        if (!hold)
+            env_ = std::max({peak, env_ * decay, 1e-9});
         g = std::min(AGC_TARGET / env_, AGC_MAXGAIN);
     }
     std::optional<std::vector<float>> prev = std::move(prev_);

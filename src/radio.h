@@ -100,6 +100,9 @@ public:
     std::atomic<int> rate{48000};
     std::atomic<int64_t> rx_freq{7100000};
     std::atomic<int64_t> tx_freq{7100000};
+    /// Split, for a radio with a split of its own to switch (QMX): also when
+    /// tx_freq is rx_freq. A tx_freq that differs is split whatever this says.
+    std::atomic<bool> split{false};
     std::atomic<int> rf_gain{20};          // dB
     std::atomic<int> drive{0};             // 0..255
     std::atomic<bool> mox{false};
@@ -137,6 +140,9 @@ public:
     std::function<void(int rate, std::vector<cfloat> &&iq)> on_iq;
     /// Tuned at the radio itself: the new frequency and/or mode.
     std::function<void(std::optional<int64_t> freq, std::optional<Mode> mode)> on_panel;
+    /// Split switched on or off at the radio itself; going on, the transmit
+    /// frequency it has. `split` and tx_freq are already changed to match.
+    std::function<void(bool on, std::optional<int64_t> tx)> on_split;
 
     /// Microphone audio (48 kHz float) to be transmitted.
     virtual void send_mic(const float *samples, size_t n) = 0;

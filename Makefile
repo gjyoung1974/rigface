@@ -9,7 +9,7 @@
 #   make sanitize   make test again, built with the address and undefined-behaviour sanitizers
 #   make fuzz       the parsers of untrusted input (rigctld port, DX cluster, POTA feed, QMX
 #                   replies, JSON) fed mutated input under the sanitizers; see tests/fuzz/
-#   make hwtest     build/hw_qmx, which tests a real QMX and TRANSMITS (macOS; see tests/hw_qmx.cpp)
+#   make hwtest     build/hw_qmx, which tests a real QMX and TRANSMITS (see tests/hw_qmx.cpp)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
 #   make deb        build/rigface_<version>_<arch>.deb (needs dpkg-dev)
 #   make appimage   rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
@@ -189,7 +189,7 @@ $(BUILD)/fuzz:
 hwtest: $(BUILD)/hw_qmx
 	@echo "Built $<. It TRANSMITS: dummy load on, then run it; stages are listed in tests/hw_qmx.cpp"
 
-$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(BUILD)/qmx_usb_mac.o $(BUILD)/audio.o $(BUILD)/radio.o
+$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(filter $(BUILD)/qmx_usb_%.o,$(GUI_OBJ)) $(BUILD)/audio.o $(BUILD)/radio.o
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) $(LDFLAGS) -o $@ $^ $(PKG_LIBS) $(OS_LIBS) -pthread -lm
 
 # --demo finds rigface-sim next to rigface, so both go in the same directory.

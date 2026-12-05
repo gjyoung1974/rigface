@@ -594,6 +594,7 @@ void QmxRadio::session()
     sent_freq = sent_tx_ = -1;
     sent_mode_.reset();
     split_ = split_b_ = check_ft_ = tx_moved_ = false;
+    radio_split_.reset();
     need_lo_ = has_pl_ = has_ft_ = has_if_ = has_sr_ = true;
     sent_wpm_ = 0;
     if (start_at_radio && !std::exchange(started_, true))
@@ -623,17 +624,20 @@ void QmxRadio::session()
         // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
         // within a band: FB on another band drags VFO A there too, so a split
         // across bands moves VFO A for each over instead (as without FT).
+        // Split with both VFOs on one frequency is still split at the radio.
         const int64_t tf = tx_freq;
-        const bool split = tf != f;
-        const bool use_b = split && qmx::same_band(f, tf);
+        const bool want = split || tf != f;
+        const bool use_b = want && qmx::same_band(f, tf);
         if (use_b && tf != sent_tx_ && tx_state == TX_NONE) {
             set("FB" + std::to_string(tf) + ";");
             sent_tx_ = tf;
         }
-        if ((split != split_ || use_b != split_b_) && tx_state == TX_NONE) {
-            if (has_ft_ && use_b != split_b_)
-                set(use_b ? "FT2;" : "FT0;");   // FT1 would receive on VFO B too
-            split_ = split;
+        if ((want != split_ || use_b != split_b_) && tx_state == TX_NONE) {
+            // FT1 would receive on VFO B too. FT0 goes whatever has_ft_ says:
+            // the radio must not be left in split
+            if (use_b != split_b_ && (has_ft_ || !use_b))
+                set(use_b ? "FT2;" : "FT0;");
+            split_ = want;
             split_b_ = use_b;
             check_ft_ = use_b && has_ft_;
         }
@@ -673,8 +677,11 @@ void QmxRadio::session()
                 read_status(now);
             }
         } else if (check_ft_) {            // did the radio take FT2? (FT; reads 1, transmit
-            check_ft_ = false;             // on B); if not, split moves VFO A for each over
-            has_ft_ = to_int(query("FT")) == 1;
+            check_ft_ = false;             // on B); if not, split moves VFO A for each over.
+            // Only a plain 0 or a '?;' says so: no answer, or a firmware that
+            // reads 2, must not leave the radio in a split we no longer undo
+            const std::optional<long long> ft = to_int(query("FT"));
+            has_ft_ = ft ? *ft != 0 : !refused_;
         } else if (now - t_tq > 0.1) {     // keyed at the radio? (PTT, key, paddle)
             t_tq = now;
             read_status(now);
@@ -749,7 +756,7 @@ void QmxRadio::take_radio_vfo()
     if (f && *f <= 0)
         f.reset();
     if (f) {
-        if (tx_freq == rx_freq)            // simplex: transmit goes along
+        if (!split && tx_freq == rx_freq)  // simplex: transmit goes along
             tx_freq = *f;
         rx_freq = *f;
         sent_freq = *f;
@@ -780,7 +787,7 @@ void QmxRadio::follow(double now, std::optional<long long> f, std::optional<long
     if (!(name && name != sent_mode_ && sent_mode_ == mode_.load()))
         name.reset();
     if (f) {
-        if (tx_freq == rx_freq)            // simplex: transmit follows; split: stays
+        if (!split && tx_freq == rx_freq)  // simplex: transmit follows; split: stays
             tx_freq = *f;
         rx_freq = *f;
         sent_freq = *f;
@@ -816,16 +823,45 @@ void QmxRadio::read_status(double now)
         }
         keyed(now, s->tx);
         // the frequency is VFO B while transmitting in split: only follow on receive
-        if (!s->tx && !hw_tx && tx_state == TX_NONE)
+        if (!s->tx && !hw_tx && tx_state == TX_NONE) {
             follow(now, s->freq, s->mode);
+            follow_split(s->split);
+        }
         return;
     }
     if (const std::optional<long long> tq = to_int(query("TQ")))
         keyed(now, *tq == 1);
 }
 
+/// Split switched at the radio itself: the panel goes along. Only a change
+/// in what IF; says counts, and only one that is not our own FT2 / FT0 showing
+/// up: a split across bands (VFO A moved for each over) leaves the radio in
+/// simplex, and so would a firmware whose IF; does not tell.
+void QmxRadio::follow_split(bool on)
+{
+    const std::optional<bool> was = std::exchange(radio_split_, on);
+    if (!was || *was == on || on == split_b_)
+        return;
+    std::optional<int64_t> tx;
+    if (on) {                              // VFO B is where it transmits
+        const std::optional<long long> fb = to_int(query("FB"));
+        tx = fb && *fb > 0 ? *fb : rx_freq.load();
+        sent_tx_ = *tx;
+        tx_freq = *tx;
+    } else {
+        tx_freq = rx_freq.load();
+    }
+    split = on;
+    split_ = on;                           // the radio is there already: no FT to send
+    split_b_ = on;
+    if (on_split)
+        on_split(on, tx);
+}
+
 /// Is the radio transmitting? Noticed here when it was keyed at the radio
-/// itself; hw_tx holds over short gaps (CW between elements, semi break-in).
+/// itself; in CW hw_tx holds over short gaps (between elements, semi
+/// break-in). Not in the other modes: a PTT let go is the end of the over, and
+/// half a second more of TX here costs the start of the answer.
 void QmxRadio::keyed(double now, bool tx)
 {
     if (tx_state != TX_NONE)
@@ -837,7 +873,7 @@ void QmxRadio::keyed(double now, bool tx)
         }
         hw_tx = true;
         t_hw_ = now;
-    } else if (hw_tx && now - t_hw_ > 0.5) {
+    } else if (hw_tx && now - t_hw_ > (mode_ == Mode::CW ? 0.5 : 0.0)) {
         hw_tx = false;
         fwd_power = NAN;
         swr = NAN;

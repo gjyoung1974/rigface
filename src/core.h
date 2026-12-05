@@ -407,8 +407,11 @@ private:
     friend struct PanelRig;
     void apply_radio();
     void update_tx();                      // `muted` and the display, from tx_on and ext_tx
+    void rx_resume();
+    double rx_at_ = 0.0;                   // when receive audio comes back after an over
     void on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> freq,
                   std::optional<Mode> mode);
+    void on_split(const std::shared_ptr<Radio> &r, bool on, std::optional<int64_t> tx);
     // A band key just pressed. A radio that comes back on another band has
     // refused this one (a QMX built for other bands): the VFO goes back to
     // what it was, and the key is off until another radio is connected.
