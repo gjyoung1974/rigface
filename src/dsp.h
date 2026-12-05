@@ -171,6 +171,10 @@ public:
 
     // Settings; safe to change from another thread while process() runs.
     std::atomic<Agc> agc{Agc::MID};
+    /// Transmitting, or just back from it: the AGC keeps the gain it had. What
+    /// the receiver hears meanwhile (the transmitter, the click of the radio
+    /// switching back) would turn it down for seconds afterwards.
+    std::atomic<bool> hold{false};
     std::atomic<float> volume{0.3f};
     /// Also keep each block at a fixed level, whatever the volume, in `line`:
     /// what a program decoding the audio is given.

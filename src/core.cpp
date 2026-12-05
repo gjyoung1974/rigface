@@ -612,6 +612,7 @@ void PanelCore::apply_radio()
         levels_.clear();                   // another signal: S-meter calibration starts over
     radio->rx_freq = f;
     radio->tx_freq = radio_freq(tx_freq());
+    radio->split = split();
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
     radio->drive = int(std::lround(cfg["power"].num() * 2.55));
@@ -995,6 +996,20 @@ void PanelCore::cycle_nr()
     apply_all();
 }
 
+/// Split was switched at the radio itself (called on the GTK thread).
+void PanelCore::on_split(const std::shared_ptr<Radio> &r, bool on, std::optional<int64_t> tx)
+{
+    if (r != radio || tx_on || ext_tx || on == split())
+        return;
+    if (on && tx) {                        // the transmit VFO is where the radio's is
+        const int64_t here = vfo()["freq"].integer();
+        const int64_t rf = *tx + (here - radio_freq(here));   // as on_panel(): through a transverter
+        other_vfo()["freq"] = radio_freq(rf) == *tx ? rf : *tx;
+    }
+    cfg["split"] = on;
+    apply_all();
+}
+
 /// The radio was tuned with its own knob (called on the GTK thread).
 void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
                      std::optional<Mode> mode)
@@ -1077,10 +1092,33 @@ void PanelCore::set_tx(bool on, bool tune)
 
 /// TX or RX on the indicators, whichever keyed it: this panel, or the radio's
 /// own PTT, key or paddle. Receive audio is muted while either transmits.
+///
+/// The AGC is held with it (Receiver::hold), and both a moment longer after a
+/// QMX's over: its receiver comes back with a click (firmware 1_04_010: some
+/// 40 ms after RX;, 40 ms long in the passband) that would otherwise turn the
+/// AGC down some 20 dB, for a second or two of the station answering.
 void PanelCore::update_tx()
 {
-    muted = tx_on || ext_tx;
+    constexpr double QMX_SETTLE = 0.15;    // seconds from the end of the over
+    if (tx_on || ext_tx) {
+        muted = true;
+        rx.hold = true;
+        rx_at_ = 0.0;
+    } else if (muted) {
+        const bool qmx = radio && std::strcmp(radio->caps.kind, "qmx") == 0;
+        rx_at_ = monotonic() + (qmx ? QMX_SETTLE : 0.0);
+        rx_resume();
+    }
     apply_all();                           // the readout moves to the TX VFO in split
+}
+
+/// Receive audio and the AGC back on, once the radio has settled (tick()).
+void PanelCore::rx_resume()
+{
+    if (tx_on || ext_tx || !muted || monotonic() < rx_at_)
+        return;
+    muted = false;
+    rx.hold = false;
 }
 
 // ---- keyboard --------------------------------------------------------------------------
@@ -1214,6 +1252,12 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
             idle([this, weak, f, m] {
                 if (auto same = weak.lock())
                     on_panel(same, f, m);
+            });
+        };
+        q->on_split = [this, idle = idle_, weak](bool on, std::optional<int64_t> tx) {
+            idle([this, weak, on, tx] {
+                if (auto same = weak.lock())
+                    on_split(same, on, tx);
             });
         };
         const std::string in = !audio_in.empty() ? audio_in : cfg["qmx_audio_in"].str();
@@ -2103,6 +2147,7 @@ bool PanelCore::tick()
         ext_tx = ext;                      // keyed (or released) at the radio itself
         update_tx();
     }
+    rx_resume();
     const std::shared_ptr<QmxRadio> q = qmx_radio();
     now.swr_locked = live && q && q->swr_locked;
     now.rit = live && q && q->rit_on ? std::optional<int>(q->rit.load()) : std::nullopt;
