@@ -236,6 +236,7 @@ private:
     std::vector<cfloat> pend_;             // I/Q not yet handed on (GStreamer thread)
     Biquad hp_i_[2], hp_q_[2];             // the high-pass on I and Q
     dsp::IqBalance balance_{qmx::RATE};
+    std::atomic<double> t_moved_{0.0};     // when the frequency or mode last changed (as t_set_)
     float iq_peak_ = 0.0f;                 // largest sample since the last block went on
 
     std::mutex out_lock_;                  // the two below: radio thread and microphone thread

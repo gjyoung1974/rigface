@@ -516,7 +516,7 @@ void Receiver::set_rate(int new_rate)
 
 // ---- I/Q balance ---------------------------------------------------------------
 
-IqBalance::IqBalance(int rate) : rate_(rate), win_(N)
+IqBalance::IqBalance(int rate) : rate_(rate), win_(N), mean_(N, 0.0), mean2_(N, 0.0)
 {
     for (int i = 0; i < N; ++i)
         win_[i] = static_cast<float>(0.5 - 0.5 * std::cos(TWO_PI * i / N));
@@ -526,12 +526,16 @@ IqBalance::IqBalance(int rate) : rate_(rate), win_(N)
 void IqBalance::reset()
 {
     buf_.clear();
-    num_re_ = num_im_ = den_ = 0.0;
+    std::fill(mean_.begin(), mean_.end(), 0.0);
+    std::fill(mean2_.begin(), mean2_.end(), 0.0);
+    num_re_ = num_im_ = den_ = seen_ = 0.0;
+    frames_ = 0;
     a_ = cfloat(0.0f, 0.0f);
 }
 
-void IqBalance::process(cfloat *x, size_t n)
+void IqBalance::process(cfloat *x, size_t n, bool learn)
 {
+    learn_ = learn;
     for (size_t i = 0; i < n; ++i) {
         buf_.push_back(x[i]);               // as it came: the estimate is of the radio
         if (buf_.size() == size_t(N))
@@ -543,9 +547,14 @@ void IqBalance::process(cfloat *x, size_t n)
 void IqBalance::estimate()
 {
     static const Fft plan(N);
-    constexpr double SECONDS = 4.0;         // what the estimate looks back over
+    constexpr double SECONDS = 10.0;        // what the estimate looks back over
+    // How much there must be to go on: signal power seen, in units of the
+    // noise in one bin. The estimate is off by about 1 / sqrt(that), so with
+    // this much it is as likely to be wrong by 0.01 (a copy 40 dB down, what a
+    // QMX has uncorrected) as not; with less it is mostly left at nothing.
+    constexpr double EVIDENCE = 1e4;
     constexpr double ONE_SIDED = 40.0;      // 16 dB: more alike than that is not signal and copy
-    constexpr double STRONG = 31.6;         // 15 dB over the median bin: a signal, not noise
+    constexpr double STRONG = 100.0;        // 20 dB over the median bin: a signal, not noise
     constexpr double MAX_COEF = 0.25;       // -12 dB: no radio is worse; a wild estimate stops here
     for (int i = 0; i < N; ++i)
         buf_[i] *= win_[i];
@@ -557,6 +566,7 @@ void IqBalance::estimate()
     num_re_ *= keep;
     num_im_ *= keep;
     den_ *= keep;
+    seen_ *= keep;
     // Only what stands well out of the noise: much of a receiver's noise is
     // made after the mixer, has no copy, and would make the estimate too small.
     // With no such signal the estimate stays what it was.
@@ -567,20 +577,43 @@ void IqBalance::estimate()
         pw.push_back(std::norm(buf_[N - k]));
     }
     std::nth_element(pw.begin(), pw.begin() + pw.size() / 2, pw.end());
-    const double strong = STRONG * double(pw[pw.size() / 2]);
-    for (int k = lo; k < hi; ++k) {
+    const double median = double(pw[pw.size() / 2]);
+    const double strong = STRONG * median, noise = median / 0.693;   // the mean of noise bins
+    for (int k = lo; k < hi; ++k)
+        for (int at : {k, N - k}) {         // how steady each bin is
+            const double p = std::norm(buf_[at]);
+            mean_[at] += (p - mean_[at]) / 32.0;
+            mean2_[at] += (p * p - mean2_[at]) / 32.0;
+        }
+    constexpr int WARM = 212;               // frames (4.5 s): a carrier just come has stopped looking keyed
+    frames_ = std::min(frames_ + 1, WARM);
+    const bool learn = learn_ && frames_ == WARM;
+    // A steady carrier: its power varies no more than the noise under it makes
+    // it (2 / SNR of the mean squared), with some room. The bins beside one
+    // go with it: they hold the skirts of the same carrier.
+    constexpr int SKIRT = 4;
+    std::vector<char> steady(learn ? N : 0, 0);
+    for (int at = 0; learn && at < N; ++at)
+        if (mean_[at] > strong && mean2_[at] / (mean_[at] * mean_[at]) - 1.0 < 3.0 * noise / mean_[at] + 0.006)
+            for (int d = -SKIRT; d <= SKIRT; ++d)
+                steady[size_t((at + d + N) % N)] = 1;
+    for (int k = lo; learn && k < hi; ++k) {
         const cfloat p = buf_[k], m = buf_[N - k];
         const double pp = std::norm(p), pm = std::norm(m);
         if (std::max(pp, pm) < ONE_SIDED * std::min(pp, pm) || std::max(pp, pm) < strong)
+            continue;
+        if (steady[size_t(k)] || steady[size_t(N - k)])
             continue;
         const std::complex<double> c = std::complex<double>(p) * std::complex<double>(m);
         num_re_ += c.real();
         num_im_ += c.imag();
         den_ += pp + pm;
+        seen_ += (pp + pm) / noise;
     }
     buf_.clear();
     if (den_ > 0.0) {
         std::complex<double> a(num_re_ / den_, num_im_ / den_);
+        a *= seen_ / (seen_ + EVIDENCE);
         if (std::abs(a) > MAX_COEF)
             a *= MAX_COEF / std::abs(a);
         a_ = cfloat(float(a.real()), float(a.imag()));

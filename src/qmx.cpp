@@ -300,7 +300,9 @@ void QmxRadio::on_audio(std::vector<cfloat> &&iq)          // GStreamer thread
         v = cfloat(float(i), float(q));
     }
     if (iq_balance) {
-        balance_.process(iq.data(), iq.size());
+        // not while the radio is being tuned: its own spurs (see dsp::IqBalance)
+        // are only told from signals once they have stood still for a while
+        balance_.process(iq.data(), iq.size(), monotonic() - t_moved_ > 4.5);
         const double a = std::abs(balance_.coef());
         image_db = a > 0.0 ? 20.0 * std::log10(a) : NAN;
     } else {
@@ -356,7 +358,7 @@ void QmxRadio::begin_tx(bool carrier)
             set("MD3;");
             restore_mode_ = true;
             need_lo_ = true;               // CW moves the LO
-            t_set_ = monotonic();
+            t_set_ = t_moved_ = monotonic();
         }
         set("KD1;");
         tx_state = TX_KEY;
@@ -398,7 +400,7 @@ void QmxRadio::end_tx()
     if (out)
         out->close();
     tx_state = TX_NONE;
-    t_set_ = monotonic();
+    t_set_ = t_moved_ = monotonic();
     fwd_power = NAN;
     swr = NAN;
     t_sr_ = 0.0;                           // did that over trip the SWR protection?
@@ -656,7 +658,7 @@ void QmxRadio::session()
         if (f != sent_freq) {
             set("FA" + std::to_string(f) + ";");
             sent_freq = f;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
             need_lo_ = true;
         }
         // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
@@ -684,7 +686,7 @@ void QmxRadio::session()
         if (m != sent_mode_ && md_code(m) && tx_state == TX_NONE) {
             set("MD" + std::to_string(md_code(m)) + ";");
             sent_mode_ = m;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
             need_lo_ = true;
         }
 
@@ -857,7 +859,7 @@ void QmxRadio::read_status(double now)
             rit = s->rit;                  // the receiver follows: PL; has the LO moved
             rit_on = s->rit_on;
             need_lo_ = true;
-            t_set_ = now;
+            t_set_ = t_moved_ = now;
         }
         keyed(now, s->tx);
         // the frequency is VFO B while transmitting in split: only follow on receive
