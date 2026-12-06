@@ -402,27 +402,14 @@ void Panel::build()
     gtk_widget_set_size_request(gap, 10, -1);
     gtk_box_append(GTK_BOX(r), gap);
     gtk_box_append(GTK_BOX(r), new_label("CW", "rowcap", 0.0f));
-    k_pitch = key("", [this] { cycle_pitch(); }, "PITCH");
     k_spot = key("ZERO-BEAT", [this] { zero_beat(); }, "SPOT");
-    for (const Key *k : {&k_pitch, &k_spot})
-        gtk_box_append(GTK_BOX(r), k->button);
+    gtk_box_append(GTK_BOX(r), k_spot.button);
     gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_size_request(gap, 10, -1);
     gtk_box_append(GTK_BOX(r), gap);
     gtk_box_append(GTK_BOX(r), new_label("AUDIO", "rowcap", 0.0f));
     k_rec = key("OFF", [this] { toggle_record(); }, "REC", {"rec"});
     gtk_box_append(GTK_BOX(r), k_rec.button);
-    // scroll over PITCH: 10 Hz a click
-    GtkEventController *ps = gtk_event_controller_scroll_new(GtkEventControllerScrollFlags(
-        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE));
-    g_signal_connect(ps, "scroll",
-                     G_CALLBACK(+[](GtkEventControllerScroll *, double, double dy, gpointer p) -> gboolean {
-                         auto *self = static_cast<Panel *>(p);
-                         self->set_cw_pitch(int(self->cfg["cw_pitch"].integer(600)) + (dy < 0 ? 10 : -10));
-                         return TRUE;
-                     }),
-                     this);
-    gtk_widget_add_controller(k_pitch.button, ps);
 
     // the QMX's own keyer sends these (KY): F1..F8 on the keyboard too
     cw_row = row(left, "CW MEM");
@@ -461,17 +448,20 @@ void Panel::build()
         const char *name, *key;
         int lo, hi;
         std::string (*text)(int);
+        int step = 1;
     };
     const Knob knobs[] = {
         {"AF", "af", 0, 100, +[](int v) { return fmt("%d", v); }},
         // the CW sidetone's level, under the AF it is apart from: there in CW only (show())
         {"TONE", "sidetone", 0, 100, +[](int v) { return v ? fmt("%d", v) : std::string("OFF"); }},
+        // and its frequency, which is the CW pitch: the tone a signal on the dial makes as well
+        {"PITCH", "cw_pitch", dsp::CW_PITCH_MIN, dsp::CW_PITCH_MAX, +[](int v) { return fmt("%d Hz", v); }, 10},
         {"RF", "rf_gain", -12, 48, +[](int v) { return fmt("%+d dB", v); }},
         {"PWR", "power", 0, 100, +[](int v) { return fmt("%d %%", v); }},
     };
     int line = 0;
     for (const Knob &k : knobs) {
-        GtkWidget *sc = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, k.lo, k.hi, 1);
+        GtkWidget *sc = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, k.lo, k.hi, k.step);
         gtk_scale_set_draw_value(GTK_SCALE(sc), FALSE);
         gtk_widget_set_focusable(sc, FALSE);
         gtk_widget_set_hexpand(sc, TRUE);
@@ -484,8 +474,11 @@ void Panel::build()
         GtkWidget *val = new_label(k.text(start).c_str(), "knobval", 1.0f);
         sliders[k.key] = sc;
         auto text = k.text;
-        on_signal(sc, "value-changed", [this, sc, val, name, text, tone] {
-            const int v = int(gtk_range_get_value(GTK_RANGE(sc)));
+        const int step = k.step;
+        on_signal(sc, "value-changed", [this, sc, val, name, text, tone, step] {
+            int v = int(std::lround(gtk_range_get_value(GTK_RANGE(sc))));
+            if (!syncing_gain_)            // a drag lands on the knob's own steps
+                v = int(std::lround(double(v) / step)) * step;
             set_label(val, text(v));
             if (syncing_gain_) {           // following the core: show() is under way
                 cfg[name] = v;
@@ -493,6 +486,8 @@ void Panel::build()
             }
             if (tone)
                 set_sidetone(v);           // opens or closes its stream as well
+            else if (name == "cw_pitch")
+                set_cw_pitch(v);
             else
                 set_knob(name, v);
         });
@@ -617,8 +612,15 @@ void Panel::show()
         gtk_range_set_value(GTK_RANGE(sc), d.sidetone);
         syncing_gain_ = false;
     }
-    for (GtkWidget *w : knob_rows["sidetone"])
-        gtk_widget_set_visible(w, cw);
+    // the PITCH knob: the sidetone's frequency and the CW pitch, in CW only
+    if (GtkWidget *sc = sliders["cw_pitch"]; int(gtk_range_get_value(GTK_RANGE(sc))) != d.pitch) {
+        syncing_gain_ = true;
+        gtk_range_set_value(GTK_RANGE(sc), d.pitch);
+        syncing_gain_ = false;
+    }
+    for (const char *knob : {"sidetone", "cw_pitch"})
+        for (GtkWidget *w : knob_rows[knob])
+            gtk_widget_set_visible(w, cw);
 
     scope->pass_lo = d.lo;
     scope->pass_hi = d.hi;
@@ -681,12 +683,10 @@ void Panel::show()
     set_class(k_apf.button, "on", d.apf_live > 0);
     gtk_widget_set_sensitive(k_anf.button, !cw && d.mode != Mode::FM);
     gtk_widget_set_sensitive(k_apf.button, cw);
-    gtk_widget_set_sensitive(k_pitch.button, cw);
     gtk_widget_set_sensitive(k_spot.button, cw);
     set_label(k_spot.value, d.spot);
     // the CW memories: the QMX's own keyer, in CW mode only
     gtk_widget_set_visible(cw_row, d.cw_memories);
-    set_label(k_pitch.value, fmt("%d Hz", d.pitch));
     set_label(b_mode, mode_name(d.mode));
     const char *edited = d.filter_edited ? "*" : "";
     set_label(b_fil, fmt("FIL%d%s %s", d.filter + 1, edited, fmt_width(d.lo, d.hi).c_str()));
