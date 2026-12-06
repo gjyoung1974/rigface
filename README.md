@@ -102,8 +102,8 @@ filter that narrow.
 as the receiver, at the PITCH, so the radio needs no earphone or speaker of
 its own. It sounds for what the panel keys: the TRANSMIT key in CW (not
 TUNE), a paddle or straight key on a serial adapter (see "CW key" below) and
-the CW memories. The key steps its level, 25 to 100 and OFF, and scrolling
-over it goes 5 at a time; the level is its own, whatever the AF knob says,
+the CW memories. The **TONE** knob, under AF while the mode is CW, sets its
+level, from OFF to 100; the level is its own, whatever the AF knob says,
 and it is not recorded by REC. It leaves for the speaker some 30 ms after
 the key, the same for every element, and the sound device adds its own
 delay (little for a built-in or USB one, a lot for Bluetooth); if that is

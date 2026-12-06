@@ -66,7 +66,7 @@ public:
     std::map<std::string, GtkWidget *> sliders;
     std::map<std::string, std::vector<GtkWidget *>> knob_rows;   // caption, slider, value
     Key k_fil, k_agc, k_nb, k_nr, k_anf, k_apf, k_step, k_span, k_ab, k_aeqb, k_split, k_tune,
-        k_tx, k_peak, k_avg, k_floor, k_zoom, k_wf, k_rec, k_pitch, k_spot, k_tone, k_wpm, k_cwstop;
+        k_tx, k_peak, k_avg, k_floor, k_zoom, k_wf, k_rec, k_pitch, k_spot, k_wpm, k_cwstop;
     /// The REC key: start a recording of the received audio, or finish it.
     void toggle_record();
     /// Where recordings go: rec_dir in the settings, else Rigface in the
@@ -98,7 +98,7 @@ private:
     bool tick();
     void on_close();
 
-    bool syncing_gain_ = false;            // the RF knob is being set to the band's gain
+    bool syncing_gain_ = false;            // a knob is being set to what the core has (RF, TONE)
     std::string shown_addr_;               // the address last put in the RADIO menu
     GtkWidget *band_row_ = nullptr;
     guint tick_id_ = 0;
