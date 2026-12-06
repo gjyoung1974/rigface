@@ -404,11 +404,8 @@ void Panel::build()
     gtk_box_append(GTK_BOX(r), new_label("CW", "rowcap", 0.0f));
     k_pitch = key("", [this] { cycle_pitch(); }, "PITCH");
     k_spot = key("ZERO-BEAT", [this] { zero_beat(); }, "SPOT");
-    k_tone = key("", [this] { cycle_sidetone(); }, "SIDETONE");
-    for (const Key *k : {&k_pitch, &k_spot, &k_tone})
+    for (const Key *k : {&k_pitch, &k_spot})
         gtk_box_append(GTK_BOX(r), k->button);
-    // scroll over SIDETONE: 5 a click, down to off
-    on_scroll(k_tone.button, [this](int d) { set_sidetone(display.sidetone + 5 * d); });
     gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_size_request(gap, 10, -1);
     gtk_box_append(GTK_BOX(r), gap);
@@ -467,6 +464,8 @@ void Panel::build()
     };
     const Knob knobs[] = {
         {"AF", "af", 0, 100, +[](int v) { return fmt("%d", v); }},
+        // the CW sidetone's level, under the AF it is apart from: there in CW only (show())
+        {"TONE", "sidetone", 0, 100, +[](int v) { return v ? fmt("%d", v) : std::string("OFF"); }},
         {"RF", "rf_gain", -12, 48, +[](int v) { return fmt("%+d dB", v); }},
         {"PWR", "power", 0, 100, +[](int v) { return fmt("%d %%", v); }},
     };
@@ -477,21 +476,25 @@ void Panel::build()
         gtk_widget_set_focusable(sc, FALSE);
         gtk_widget_set_hexpand(sc, TRUE);
         gtk_widget_set_size_request(sc, 190, -1);
-        const int start = int(std::clamp<int64_t>(cfg[k.key].integer(), k.lo, k.hi));
+        const std::string name = k.key;
+        const bool tone = name == "sidetone";          // its default is the core's, per platform
+        const int start = tone ? sidetone() : int(std::clamp<int64_t>(cfg[k.key].integer(), k.lo, k.hi));
         cfg[k.key] = start;
         gtk_range_set_value(GTK_RANGE(sc), start);
         GtkWidget *val = new_label(k.text(start).c_str(), "knobval", 1.0f);
         sliders[k.key] = sc;
-        const std::string name = k.key;
         auto text = k.text;
-        on_signal(sc, "value-changed", [this, sc, val, name, text] {
+        on_signal(sc, "value-changed", [this, sc, val, name, text, tone] {
             const int v = int(gtk_range_get_value(GTK_RANGE(sc)));
             set_label(val, text(v));
-            if (syncing_gain_) {           // following the band: show() is under way
+            if (syncing_gain_) {           // following the core: show() is under way
                 cfg[name] = v;
                 return;
             }
-            set_knob(name, v);
+            if (tone)
+                set_sidetone(v);           // opens or closes its stream as well
+            else
+                set_knob(name, v);
         });
         GtkWidget *cap = new_label(k.name, "rowcap", 0.0f);
         knob_rows[k.key] = {cap, sc, val};
@@ -608,6 +611,14 @@ void Panel::show()
         gtk_range_set_value(GTK_RANGE(sc), d.rf_gain);
         syncing_gain_ = false;
     }
+    // the TONE knob: the sidetone's level, in CW only
+    if (GtkWidget *sc = sliders["sidetone"]; int(gtk_range_get_value(GTK_RANGE(sc))) != d.sidetone) {
+        syncing_gain_ = true;
+        gtk_range_set_value(GTK_RANGE(sc), d.sidetone);
+        syncing_gain_ = false;
+    }
+    for (GtkWidget *w : knob_rows["sidetone"])
+        gtk_widget_set_visible(w, cw);
 
     scope->pass_lo = d.lo;
     scope->pass_hi = d.hi;
@@ -672,9 +683,6 @@ void Panel::show()
     gtk_widget_set_sensitive(k_apf.button, cw);
     gtk_widget_set_sensitive(k_pitch.button, cw);
     gtk_widget_set_sensitive(k_spot.button, cw);
-    gtk_widget_set_sensitive(k_tone.button, cw);
-    set_label(k_tone.value, d.sidetone ? fmt("%d", d.sidetone) : "OFF");
-    set_class(k_tone.button, "on", cw && d.sidetone > 0);
     set_label(k_spot.value, d.spot);
     // the CW memories: the QMX's own keyer, in CW mode only
     gtk_widget_set_visible(cw_row, d.cw_memories);
