@@ -461,11 +461,12 @@ leaves out; an empty menu text is refused.
 
 ### Ubuntu releases and install problems
 
-The `.deb` packages are built and tested on Ubuntu 24.04 and 26.10. On another
-Ubuntu release, such as 26.04 LTS, use the AppImage (see [Downloads](#downloads))
-or build from source as above; the packages listed there (`g++`, `make`,
-`pkg-config`, `libgtk-4-dev`, `libgstreamer1.0-dev`) are in the Ubuntu 24.04,
-26.04 and 26.10 archives.
+The `.deb` packages are built and tested on Ubuntu 24.04 LTS, 26.04 LTS
+(26.04.1 is that release with its updates) and 26.10. On another Ubuntu
+release use the AppImage (see [Downloads](#downloads)) or build from source
+as above; the packages listed there (`g++`, `make`, `pkg-config`,
+`libgtk-4-dev`, `libgstreamer1.0-dev`) are in the Ubuntu 24.04, 26.04 and
+26.10 archives.
 
 If `apt install` stops with "sub-process /usr/bin/dpkg returned an error code (1)",
 a package on your machine failed to configure (usually a half-finished earlier
@@ -634,7 +635,7 @@ out of reach), and the packages are attached to the run; pushing a `v*`
 tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
 
 - `rigface_<version>_<distro>_<arch>.deb` for Debian 12 (also Raspberry Pi
-  OS 64-bit) and 13, and Ubuntu 24.04 and 26.10, on amd64 and arm64;
+  OS 64-bit) and 13, and Ubuntu 24.04, 26.04 and 26.10, on amd64 and arm64;
   and Debian 13 on riscv64. Install the one for your release with
   `sudo apt install ./rigface_*.deb`.
 - `rigface-<version>-macos-<arch>.dmg` for Macs with Apple silicon (arm64)
