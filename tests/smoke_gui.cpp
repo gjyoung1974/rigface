@@ -359,6 +359,9 @@ const std::vector<Step> STEPS = {
          check("no TONE knob outside CW", !gtk_widget_get_visible(p.sliders["sidetone"])
                                               && !gtk_widget_get_visible(p.knob_rows["sidetone"][0])
                                               && !gtk_widget_get_visible(p.knob_rows["sidetone"][2]));
+         check("no PITCH knob outside CW", !gtk_widget_get_visible(p.sliders["cw_pitch"])
+                                               && !gtk_widget_get_visible(p.knob_rows["cw_pitch"][0])
+                                               && !gtk_widget_get_visible(p.knob_rows["cw_pitch"][2]));
          p.set_mode(Mode::CW);
          check("ANF stands aside in CW", !gtk_widget_get_visible(p.b_anf)
                                              && !gtk_widget_get_sensitive(p.k_anf.button)
@@ -369,10 +372,27 @@ const std::vector<Step> STEPS = {
          p.cycle_apf();
          check("APF key", p.rx.apf == 2 && gtk_widget_get_visible(p.b_apf)
                               && label(p.k_apf.value) == "30 Hz");
-         p.cycle_pitch();
-         check("PITCH key", p.rx.cw_pitch == 650 && p.scope->cw_pitch == 650
-                                && label(p.k_pitch.value) == "650 Hz");
-         p.set_cw_pitch(600);
+         {
+             GtkRange *pk = GTK_RANGE(p.sliders["cw_pitch"]);
+             GtkWidget *val = p.knob_rows["cw_pitch"][2];
+             check("PITCH knob there in CW, at 600 Hz",
+                   gtk_range_get_value(pk) == 600 && label(val) == "600 Hz"
+                       && gtk_widget_get_visible(GTK_WIDGET(pk))
+                       && gtk_widget_get_visible(p.knob_rows["cw_pitch"][0]));
+             gtk_range_set_value(pk, 650);
+             check("PITCH knob sets the pitch and the sidetone's frequency",
+                   p.rx.cw_pitch == 650 && p.tone.pitch == 650 && p.scope->cw_pitch == 650
+                       && label(val) == "650 Hz" && p.cfg["cw_pitch"].integer() == 650);
+             gtk_range_set_value(pk, 713);
+             check("PITCH knob lands on 10 Hz steps", p.rx.cw_pitch == 710 && label(val) == "710 Hz"
+                                                          && gtk_range_get_value(pk) == 710);
+             gtk_range_set_value(pk, 5000);
+             check("PITCH knob stops at 1000 Hz", p.rx.cw_pitch == 1000 && p.tone.pitch == 1000);
+             gtk_range_set_value(pk, 0);
+             check("PITCH knob stops at 300 Hz", p.rx.cw_pitch == 300 && p.tone.pitch == 300);
+             p.set_cw_pitch(600);
+             check("PITCH knob follows the pitch", gtk_range_get_value(pk) == 600 && label(val) == "600 Hz");
+         }
          {
              GtkRange *st = GTK_RANGE(p.sliders["sidetone"]);
              GtkWidget *val = p.knob_rows["sidetone"][2];

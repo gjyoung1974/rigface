@@ -43,7 +43,7 @@ Thus far two radios are supported:
 | Waterfall sensitivity | WF SENS: LOW, MID, HIGH, MAX; scroll over it |
 | Record the received audio | REC starts a WAV file and shows how long it has run; REC again finishes it |
 | Zero-beat a CW signal | SPOT, or click the signal on the scope or waterfall (CW mode) |
-| CW pitch | PITCH: 400–900 Hz in 50 Hz steps; scroll over it for 10 Hz |
+| CW pitch and sidetone frequency | PITCH knob, under TONE while the mode is CW: 300–1000 Hz in 10 Hz steps |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
 | Transmit | TRANSMIT toggles; Esc always returns to receive |
 | CW memory (QMX, CW mode) | F1–F8 or the CW MEM keys (shown in CW mode only); Esc or STOP ends it; WPM sets the speed (scroll for 1 WPM) |
@@ -86,8 +86,9 @@ scope is tinted red, and the cursor readout names the segment or says
 OUT OF BAND.
 
 **CW:** the dial reads the carrier, and a signal on it is heard at the
-**PITCH** (600 Hz by default; the panel's sidetone is the same tone, so
-matching the two by ear lands on the same frequency). The dashed amber line on the
+**PITCH** (600 Hz by default, 300 to 1000 Hz on the PITCH knob under TONE;
+the panel's sidetone is the same tone, so matching the two by ear lands on
+the same frequency). The dashed amber line on the
 scope is that zero-beat point, labelled with the pitch. **SPOT** looks in and
 around the passband for the strongest signal and moves the dial onto it,
 to a few Hz (the spectrum's bins are interpolated, and held for a moment so
@@ -103,7 +104,8 @@ as the receiver, at the PITCH, so the radio needs no earphone or speaker of
 its own. It sounds for what the panel keys: the TRANSMIT key in CW (not
 TUNE), a paddle or straight key on a serial adapter (see "CW key" below) and
 the CW memories. The **TONE** knob, under AF while the mode is CW, sets its
-level, from OFF to 100; the level is its own, whatever the AF knob says,
+level, from OFF to 100, and the **PITCH** knob below it its frequency (and
+with it the pitch of what is received); the level is its own, whatever the AF knob says,
 and it is not recorded by REC. It leaves for the speaker some 30 ms after
 the key, the same for every element, and the sound device adds its own
 delay (little for a built-in or USB one, a lot for Bluetooth); if that is
