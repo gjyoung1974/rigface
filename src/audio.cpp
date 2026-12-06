@@ -169,7 +169,9 @@ const char *api_of(const std::string &element)
 
 // ---- devices -----------------------------------------------------------------
 
-std::vector<AudioDevice> list_devices(bool sources)
+// In a process about to end (`ending`) the monitor is left running: stopping it
+// joins its thread, which GStreamer 1.28.2 (Ubuntu 26.04) crashes in.
+std::vector<AudioDevice> list_devices(bool sources, bool ending = false)
 {
     init();
     GstDeviceMonitor *mon = gst_device_monitor_new();
@@ -215,9 +217,11 @@ std::vector<AudioDevice> list_devices(bool sources)
         }
     }
     g_list_free_full(devices, gst_object_unref);
-    if (started)
-        gst_device_monitor_stop(mon);
-    gst_object_unref(mon);
+    if (!ending) {
+        if (started)
+            gst_device_monitor_stop(mon);
+        gst_object_unref(mon);
+    }
     if (apis.size() > 1)                   // the same card can appear through each of them
         for (AudioDevice &d : out)
             if (const char *api = api_of(d.element))
@@ -315,7 +319,7 @@ std::optional<int> audio_devices_child([[maybe_unused]] int argc, [[maybe_unused
 #ifdef __linux__
     if (argc == 3 && !std::strcmp(argv[1], CHILD_ARG)) {
         std::string text = std::string(CHILD_MAGIC) + "\n";
-        for (const AudioDevice &d : list_devices(!std::strcmp(argv[2], "sources")))
+        for (const AudioDevice &d : list_devices(!std::strcmp(argv[2], "sources"), true))
             text += one_line(d.name) + "\t" + one_line(d.element) + "\n";
         std::fputs(text.c_str(), stdout);
         std::fflush(stdout);
