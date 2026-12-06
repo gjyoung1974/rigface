@@ -232,7 +232,7 @@ public:
     /// TRANSMIT key in CW, a key on a serial adapter (on_paddle) and the CW
     /// memories. Not for a key plugged into the radio, which only the radio hears.
     void set_sidetone(int level);
-    void cycle_sidetone();
+    int sidetone();
     /// Scope floor: AUTO follows the noise, HOLD keeps it where it is.
     void toggle_floor();
     /// A knob: "af" (0..100), "rf_gain" (dB, remembered for the band) or
