@@ -223,8 +223,14 @@ const std::vector<Step> STEPS = {
              int distinct = 0;             // 4096 / 8 bins over 1024 columns: two columns each
              for (size_t i = 1; i < db.size(); ++i)
                  distinct += db[i] != db[i - 1];
-             std::printf("     zoomed trace: %d steps along %zu columns\n", distinct, db.size());
-             return distinct > 400 && distinct < 520 && (p.scope->waterfall()[BINS / 2] & 0xffffff) != 0;
+             // the newest waterfall row has the band in it: not one pixel of it, which is
+             // noise a few dB under the floor, and black while the floor settles after the zoom
+             int lit = 0;
+             for (int i = 0; i < BINS; ++i)
+                 lit += (p.scope->waterfall()[size_t(i)] & 0xffffff) != 0;
+             std::printf("     zoomed trace: %d steps along %zu columns, %d of the waterfall's %d lit\n", distinct,
+                         db.size(), lit, BINS);
+             return distinct > 400 && distinct < 520 && lit > BINS / 4;
          }());
          const double secs = p.recording_seconds();
          p.toggle_record();
