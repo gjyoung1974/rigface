@@ -175,7 +175,6 @@ constexpr size_t TONE_BLOCK = AUDIO_RATE / 500;        // 2 ms
 constexpr double TONE_HANG = 1.0;          // seconds of silence written after the last element
 constexpr double TONE_REST_EVERY = 10.0;   // seconds between letting the stream run dry ...
 constexpr double TONE_REST = 0.25;         // ... for this long
-const int SIDETONE_LEVELS[] = {0, 25, 50, 75, 100};
 
 const char *band_of(double freq)
 {
@@ -694,7 +693,7 @@ void PanelCore::apply_all()
     rx.apf = apf;
     rx.cw_pitch = pitch;
     // the sidetone is the pitch too: a station zero-beaten by ear is on the dial
-    const int sidetone = int(std::clamp<int64_t>(cfg["sidetone"].integer(SIDETONE_DEFAULT), 0, 100));
+    const int sidetone = this->sidetone();
     tone.pitch = pitch;
     tone.level = float(sidetone * sidetone / 20000.0);   // 100: half of full scale
     // in CW the stream is kept going, so the first dit is as prompt as the rest
@@ -956,17 +955,9 @@ void PanelCore::set_sidetone(int level)
     apply_all();
 }
 
-void PanelCore::cycle_sidetone()
+int PanelCore::sidetone()
 {
-    // OFF and four levels, wrapping; off the marks goes to the next one up
-    const int now = int(cfg["sidetone"].integer(SIDETONE_DEFAULT));
-    int next = 0;
-    for (int level : SIDETONE_LEVELS)
-        if (level > now) {
-            next = level;
-            break;
-        }
-    set_sidetone(next);
+    return int(std::clamp<int64_t>(cfg["sidetone"].integer(SIDETONE_DEFAULT), 0, 100));
 }
 
 std::optional<double> PanelCore::zero_beat(std::optional<double> hz, double tol)
@@ -1620,7 +1611,7 @@ void PanelCore::on_paddle(bool down)           // the paddle's thread
 void PanelCore::open_tone()
 {
     std::unique_ptr<AudioOut> out;
-    if (cfg["sidetone"].integer(SIDETONE_DEFAULT) > 0 && !closed_) {
+    if (sidetone() > 0 && !closed_) {
         if (tone_on_)
             return;
         try {

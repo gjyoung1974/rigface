@@ -356,6 +356,9 @@ const std::vector<Step> STEPS = {
          p.toggle_anf();
          check("ANF key", p.rx.anf && gtk_widget_get_visible(p.b_anf)
                               && !gtk_widget_get_sensitive(p.k_apf.button));
+         check("no TONE knob outside CW", !gtk_widget_get_visible(p.sliders["sidetone"])
+                                              && !gtk_widget_get_visible(p.knob_rows["sidetone"][0])
+                                              && !gtk_widget_get_visible(p.knob_rows["sidetone"][2]));
          p.set_mode(Mode::CW);
          check("ANF stands aside in CW", !gtk_widget_get_visible(p.b_anf)
                                              && !gtk_widget_get_sensitive(p.k_anf.button)
@@ -370,18 +373,23 @@ const std::vector<Step> STEPS = {
          check("PITCH key", p.rx.cw_pitch == 650 && p.scope->cw_pitch == 650
                                 && label(p.k_pitch.value) == "650 Hz");
          p.set_cw_pitch(600);
-         check("SIDETONE on to begin with, at the pitch", p.display.sidetone == 40 && p.tone.pitch == 600
-                                                              && label(p.k_tone.value) == "40"
-                                                              && gtk_widget_get_sensitive(p.k_tone.button));
-         p.cycle_sidetone();
-         check("SIDETONE key", p.display.sidetone == 50 && label(p.k_tone.value) == "50");
-         p.set_sidetone(0);
-         check("SIDETONE off", p.tone.level == 0.0f && label(p.k_tone.value) == "OFF"
-                                   && !gtk_widget_has_css_class(p.k_tone.button, "on"));
-         p.cycle_sidetone();
-         check("SIDETONE back on", p.cfg["sidetone"].integer() == 25
-                                       && gtk_widget_has_css_class(p.k_tone.button, "on"));
-         p.set_sidetone(40);
+         {
+             GtkRange *st = GTK_RANGE(p.sliders["sidetone"]);
+             GtkWidget *val = p.knob_rows["sidetone"][2];
+             check("TONE knob there in CW, at the sidetone's level and pitch",
+                   p.display.sidetone == 40 && p.tone.pitch == 600 && gtk_range_get_value(st) == 40
+                       && label(val) == "40" && gtk_widget_get_visible(GTK_WIDGET(st))
+                       && gtk_widget_get_visible(p.knob_rows["sidetone"][0]));
+             gtk_range_set_value(st, 50);
+             check("TONE knob sets the sidetone", p.display.sidetone == 50 && label(val) == "50"
+                                                      && p.cfg["sidetone"].integer() == 50);
+             gtk_range_set_value(st, 0);
+             check("TONE knob to OFF", p.tone.level == 0.0f && label(val) == "OFF");
+             p.set_sidetone(25);
+             check("TONE knob follows the level", gtk_range_get_value(st) == 25 && label(val) == "25"
+                                                      && p.tone.level > 0.0f);
+             p.set_sidetone(40);
+         }
          p.toggle_floor();
          check("FLOOR HOLD", !p.scope->auto_floor && label(p.k_floor.value) == "HOLD");
          held_floor = p.scope->floor;
