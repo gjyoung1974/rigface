@@ -1,7 +1,6 @@
 # Build, test and package rigface.
 #
-#   build      every distribution x amd64/arm64 (not Ubuntu 26.04: its
-#              GStreamer 1.28.2 crashes in gst_device_monitor_stop): build, unit tests, the GUI
+#   build      every distribution x amd64/arm64: build, unit tests, the GUI
 #              smoke test under Xvfb, and a .deb for that distribution
 #   macos      arm64 and x86_64: build, unit tests, and a self-contained
 #              Rigface.app in a .dmg, started with Homebrew out of reach
@@ -59,6 +58,7 @@ jobs:
           - { image: "debian:bookworm", tag: debian12 }
           - { image: "debian:trixie", tag: debian13 }
           - { image: "ubuntu:24.04", tag: ubuntu24.04 }
+          - { image: "ubuntu:26.04", tag: ubuntu26.04 }
           - { image: "ubuntu:26.10", tag: ubuntu26.10 }
         arch:
           - { name: amd64, runner: ubuntu-24.04 }
