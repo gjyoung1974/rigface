@@ -926,7 +926,7 @@ struct Dialog {
 struct SettingsForm {
     Panel *panel;
     GtkWidget *win, *port, *usb_tx, *start_radio, *iq_swap, *cal, *mic;
-    GtkWidget *kport, *kmode, *kwpm, *kswap;
+    GtkWidget *kport, *kmode, *kwpm, *kswap, *kprompt;
     std::vector<std::string> ports;        // what each line of the port list stands for
     std::vector<std::string> kports;       // ... and of the CW key's
     std::optional<DeviceChoice> audio_in, audio_out;
@@ -949,6 +949,7 @@ struct SettingsForm {
         s.keyer_mode = keyer::MODES[std::min<size_t>(m, std::size(keyer::MODES) - 1)];
         s.keyer_wpm = gtk_spin_button_get_value(GTK_SPIN_BUTTON(kwpm));
         s.keyer_swap = gtk_switch_get_active(GTK_SWITCH(kswap));
+        s.key_prompt = gtk_switch_get_active(GTK_SWITCH(kprompt));
         return s;
     }
 };
@@ -1085,6 +1086,11 @@ void Panel::show_qmx_settings()
     form->kswap = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(form->kswap), now.keyer_swap);
     d.add("Swap paddles", form->kswap, nullptr);
+    form->kprompt = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(form->kprompt), now.key_prompt);
+    d.add("Radio's key: early sidetone", form->kprompt,
+          "For a key or paddle plugged into the QMX itself: the sidetone starts 10 ms "
+          "sooner, and every dit and dah sounds 10 ms longer than it was sent.");
 
     // Read the form before the window goes, apply after: applying may reconnect.
     auto finish = [form](bool connect_now) {

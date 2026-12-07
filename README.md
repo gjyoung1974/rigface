@@ -106,15 +106,20 @@ TUNE), a paddle or straight key on a serial adapter (see "CW key" below) and
 the CW memories. The **TONE** knob, under AF while the mode is CW, sets its
 level, from OFF to 100, and the **PITCH** knob below it its frequency (and
 with it the pitch of what is received); the level is its own, whatever the AF knob says,
-and it is not recorded by REC. It leaves for the speaker some 30 ms after
-the key, the same for every element, and the sound device adds its own
+and it is not recorded by REC. It reaches the sound system's output some 20 ms after
+the key (10 ms more for a key plugged into the QMX), the same for every element, and the sound device adds its own
 delay (little for a built-in or USB one, a lot for Bluetooth); if that is
 too late for the speed you send at, switch it off and
 listen to the radio's. A memory's Morse is made here from the text and speed
 the QMX's keyer was given, alongside the radio, not from the radio's own
-keying. A key or paddle plugged into the radio itself makes no sidetone
-here: the radio does not say when each element starts, so for that one its
-own sidetone is still the one to listen to. Config key: `sidetone` (0 to
+keying. A key or paddle plugged into the QMX itself sounds here
+too: in CW the panel asks the radio every 2 ms whether it is keyed, and the
+sidetone follows its keying element by element, each as long as the radio
+sent it and a few milliseconds behind its RF, plus the delay above. That
+costs 10 ms: the radio only says an element is over 10 ms after it is, so its
+start is told as late. **Radio's key: early sidetone** in the QMX settings
+(`qmx_key_prompt`) starts the tone at once instead, and every dit and dah
+then sounds 10 ms longer than it was sent, every space 10 ms shorter. Config key: `sidetone` (0 to
 100, 0 = off).
 
 **DIGI** is upper sideband for FT8, JS8Call and the like: the widest data
@@ -671,8 +676,8 @@ shown raw, as a share of full scale, and the DRV bar is computed from what is
 sent. Transverters with high-side LOs (an inverted IF), and per-band PWR for
 them. DX cluster spots are not filtered by band or spotter continent. The CW key on a serial adapter keys only a QMX,
 and there is no free keyboard-to-CW typing or USB HID paddle input yet (the
-QMX's CW memories use `KY`). No sidetone here for a key plugged into the
-radio itself, and no monitor of what DIGI transmits. Split always transmits in the receive VFO's
+QMX's CW memories use `KY`). No sidetone here for a key plugged into an
+HPSDR radio, and no monitor of what DIGI transmits. Split always transmits in the receive VFO's
 mode. The S-meter calibration is a nominal constant on HPSDR radios
 (`smeter_cal`); only the QMX has the calibrate button. On the QMX: setting
 RIT from the panel (RIT set on the radio is followed), and `TA` tone
