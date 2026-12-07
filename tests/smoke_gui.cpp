@@ -631,6 +631,14 @@ const std::vector<Step> STEPS = {
     {1500, [](Panel &p) {
          check("CW key up: back to RX after the hang time", !p.ext_tx && !p.muted && label(p.b_trx) == "RX");
          check("CW key up: sidetone ends", p.tone.idle());
+         kill(p.sim, SIGUSR1);             // a key plugged into the QMX itself, in CW
+     }},
+    {500, [](Panel &p) {
+         check("keyed at the radio in CW: sidetone sounds", p.ext_tx && !p.tone.idle());
+         kill(p.sim, SIGUSR1);
+     }},
+    {1200, [](Panel &p) {
+         check("key up at the radio: sidetone ends, back to RX", p.tone.idle() && !p.ext_tx && !p.muted);
          p.set_mode(Mode::USB);
          QmxSettings s = p.qmx_settings();
          check("CW key settings defaults", s.keyer_port.empty() && s.keyer_mode == keyer::Mode::IAMBIC_B
@@ -782,15 +790,17 @@ const std::vector<Step> STEPS = {
          check("QMX follows VFO", p.radio->rx_freq == 7'030'000);
          const Radio *before = p.radio.get();
          QmxSettings s = p.qmx_settings();
-         check("QMX settings defaults", s.port.empty() && s.usb_tx_audio && !s.iq_swap);
+         check("QMX settings defaults", s.port.empty() && s.usb_tx_audio && !s.iq_swap && !s.key_prompt);
+         s.key_prompt = true;
          s.iq_swap = true;
          s.smeter_cal = -30;
          s.mic_gain = 6.5;
          p.apply_qmx_settings(s);
          check("QMX settings applied live",
                p.radio.get() == before && p.rx.iq_swap && p.radio->caps.smeter_cal == -30
+                   && p.qmx_radio()->key_prompt
                    && p.radio->mic_gain() == 6.5);
-         check("QMX settings stored", p.cfg["qmx_iq_swap"].boolean() && p.qmx_settings().mic_gain == 6.5);
+         check("QMX settings stored", p.cfg["qmx_iq_swap"].boolean() && p.cfg["qmx_key_prompt"].boolean() && p.qmx_settings().mic_gain == 6.5);
          s.iq_swap = false;
          p.apply_qmx_settings(s);
          p.show_qmx_settings();

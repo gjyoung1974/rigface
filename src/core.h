@@ -54,6 +54,7 @@ struct QmxSettings {
     bool usb_tx_audio = true;              // transmit this computer's microphone
     bool start_at_radio = false;           // connect on the radio's frequency and mode, not ours
     bool iq_swap = false;
+    bool key_prompt = false;               // sidetone of the radio's own key: sooner, elements 10 ms long
     double smeter_cal = -20.0;             // dBm at ADC full scale
     double mic_gain = 4.0;
     std::string audio_in, audio_out;       // audio devices; empty: the QMX sound card
@@ -474,7 +475,7 @@ private:
     void start_digi_audio();
     void stop_digi_audio();
     void open_tone();                      // tone_out_, as the settings say
-    void tone_key(bool down);              // any thread
+    void tone_key(bool down, double at = 0.0);                 // any thread
     void tone_text(const std::string &text, int wpm);          // radio's thread
     void tone_loop();                                          // sidetone thread
     void read_tx_meter(const std::shared_ptr<Radio> &r);      // DRV / ALC and TX monitor

@@ -25,8 +25,14 @@ void init()
 }
 
 /// `sink` with a PulseAudio (or PipeWire) sink's buffer made short, for sound
-/// that answers a key: 10 ms at a time and 40 ms at most, where the speaker's
+/// that answers a key: 5 ms at a time and 10 ms at most, where the speaker's
 /// own stream has 20 and 80. Other sinks are left as they are.
+///
+/// Measured from the key to the sink's monitor (PipeWire 1.4.2, the tone
+/// written 20 ms ahead as PanelCore::tone_loop does, ten starts of the stream
+/// each): 13 to 22 ms with this, 19 as a rule; 17 to 44 with 10 and 40 ms,
+/// and a different delay at each start. What the sound device adds comes on
+/// top of either.
 std::string prompt_sink(const std::string &sink)
 {
     if (sink.rfind("pulsesink", 0) != 0)
@@ -37,7 +43,7 @@ std::string prompt_sink(const std::string &sink)
             const size_t end = out.find(' ', at + 1);
             out.erase(at, end == std::string::npos ? std::string::npos : end - at);
         }
-    return out + " buffer-time=40000 latency-time=10000";
+    return out + " buffer-time=10000 latency-time=5000";
 }
 
 std::string default_sink()
