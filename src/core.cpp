@@ -142,7 +142,7 @@ const char *const DEFAULTS = R"({
  "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
  "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "", "digi_audio": false,
- "qmx_iq_swap": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
+ "qmx_iq_swap": false, "qmx_key_prompt": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true, "zoom": 1, "wf_sens": 1,
@@ -704,6 +704,8 @@ void PanelCore::apply_all()
         }
         tone_cond_.notify_one();
     }
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
+        q->watch_key = cw && tone_on_;     // its own key and paddle sound here too
     apply_radio();
 
     Display &d = display;
@@ -1360,6 +1362,7 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
         q->usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
         q->start_at_radio = cfg["qmx_start_at_radio"].boolean();
         q->iq_balance = cfg["qmx_iq_balance"].boolean(true);
+        q->key_prompt = cfg["qmx_key_prompt"].boolean();
         q->caps.smeter_cal = cfg["qmx_smeter_cal"].num(q->caps.smeter_cal);
         std::weak_ptr<Radio> weak = q;
         q->on_panel = [this, idle = idle_, weak](std::optional<int64_t> f, std::optional<Mode> m) {
@@ -1375,6 +1378,8 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
             });
         };
         q->on_cw = [this](const std::string &text, int wpm) { tone_text(text, wpm); };
+        // a key or paddle plugged into the radio: the sidetone follows its keying
+        q->on_key = [this](bool down, double at) { tone_key(down, at); };
         const std::string in = !audio_in.empty() ? audio_in : cfg["qmx_audio_in"].str();
         const std::string out = !audio_out.empty() ? audio_out : cfg["qmx_audio_out"].str();
         // plain "qmx" means the port chosen in the QMX settings (or the first one found)
@@ -1495,6 +1500,7 @@ QmxSettings PanelCore::qmx_settings()
     s.usb_tx_audio = cfg["qmx_usb_tx_audio"].boolean(true);
     s.start_at_radio = cfg["qmx_start_at_radio"].boolean();
     s.iq_swap = cfg["qmx_iq_swap"].boolean();
+    s.key_prompt = cfg["qmx_key_prompt"].boolean();
     s.smeter_cal = cfg["qmx_smeter_cal"].num(qmx::caps().smeter_cal);
     s.mic_gain = cfg["mic_gain"].num(4.0);
     s.audio_in = cfg["qmx_audio_in"].str();
@@ -1515,6 +1521,9 @@ void PanelCore::apply_qmx_settings(const QmxSettings &s, bool connect_now)
     cfg["qmx_usb_tx_audio"] = s.usb_tx_audio;
     cfg["qmx_start_at_radio"] = s.start_at_radio;
     cfg["qmx_iq_swap"] = s.iq_swap;
+    cfg["qmx_key_prompt"] = s.key_prompt;
+    if (const std::shared_ptr<QmxRadio> q = qmx_radio())
+        q->key_prompt = s.key_prompt;      // from the next element on
     cfg["qmx_smeter_cal"] = s.smeter_cal;
     cfg["mic_gain"] = s.mic_gain;
     cfg["qmx_audio_in"] = s.audio_in;
@@ -1633,12 +1642,14 @@ void PanelCore::open_tone()
         out->close();
 }
 
-void PanelCore::tone_key(bool down)            // any thread
+/// The key, now; or at time `at`, not before now (the radio's own key, see
+/// QmxRadio::on_key).
+void PanelCore::tone_key(bool down, double at)     // any thread
 {
     if (down && !tone_on_)
         return;
     // a block more than the lead: later than anything already written
-    tone.key(down, monotonic() + TONE_LEAD + double(TONE_BLOCK) / AUDIO_RATE);
+    tone.key(down, std::max(at, monotonic()) + TONE_LEAD + double(TONE_BLOCK) / AUDIO_RATE);
     {
         std::lock_guard<std::mutex> g(tone_lock_);
     }
