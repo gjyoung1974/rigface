@@ -15,6 +15,16 @@
 //   menuw   write four harmless menu settings, read back, restore
 //   levels  traces power through tone overs at several audio levels
 //   rep     14 tone overs in turn, to catch one that loses power part way
+//   keyiq   is the radio's own keying to be seen in its I/Q? A carrier and ten
+//           dits (KD), measured in what the sound card gives meanwhile: level,
+//           frequency, and how late each edge is. HW_KEYIQ_OUT=file keeps the
+//           I/Q (complex float32, 48 kHz). It is, but some 25 ms late: the
+//           sidetone for a key plugged into the radio comes from TQ (rkey).
+//   rkey    the radio's own keying, told element by element (on_key, for the
+//           sidetone of a key plugged into the radio): its keyer sends text it
+//           was given behind the driver's back, and every mark and space must
+//           be as long as it was sent, within 7 ms (and 10 ms off with
+//           key_prompt, the early sidetone); a key of ours is not told
 //
 // The radio is left on 14.060 MHz USB, 20 WPM, in receive, I/Q mode off.
 #include <algorithm>
@@ -95,6 +105,14 @@ struct IqStats {
     double si = 0, sq = 0, siq = 0, peak = 0;
     long n = 0;
     void reset() { std::lock_guard<std::mutex> g(lock); blocks = 0; si = sq = siq = peak = 0; n = 0; }
+};
+
+/// The I/Q as it arrives, while `on`: the samples and when each block came.
+struct IqCapture {
+    std::mutex lock;
+    bool on = false;
+    std::vector<cfloat> iq;
+    std::vector<std::pair<size_t, double>> arrived;    // samples so far, monotonic()
 };
 
 /// Transmit for `secs`, feeding a 1 kHz tone if not a carrier; peak power / last SWR seen.
@@ -182,7 +200,21 @@ int main(int argc, char **argv)
     // ---- open
     auto q = std::make_shared<QmxRadio>();
     IqStats st;
+    IqCapture cap;
+    std::mutex key_lock;
+    std::vector<std::pair<double, bool>> key_log;      // when it takes effect, down
+    q->on_key = [&](bool down, double at) {
+        std::lock_guard<std::mutex> g(key_lock);
+        key_log.push_back({at, down});
+    };
     q->on_iq = [&](int rate, std::vector<cfloat> &&iq) {
+        {
+            std::lock_guard<std::mutex> g(cap.lock);
+            if (cap.on) {
+                cap.iq.insert(cap.iq.end(), iq.begin(), iq.end());
+                cap.arrived.push_back({cap.iq.size(), monotonic()});
+            }
+        }
         std::lock_guard<std::mutex> g(st.lock);
         ++st.blocks;
         if (rate != 48000 || iq.size() != size_t(qmx::BLOCK))
@@ -558,6 +590,224 @@ int main(int argc, char **argv)
         q->cw_wpm = 20;
         q->set_mode(Mode::USB);
         nap(0.8);
+    }
+
+    if (stages.count("keyiq")) {
+        constexpr int DITS = 10;
+        constexpr double DIT = 0.048;      // 25 WPM
+        constexpr size_t MS = 48;          // samples in a millisecond
+        q->set_mode(Mode::CW);
+        nap(1.5);                          // the LO has moved and been read back
+        note("CW: I/Q centre " + std::to_string(q->if_offset.load()) + " Hz from the dial");
+        {
+            std::lock_guard<std::mutex> g(cap.lock);
+            cap.iq.clear();
+            cap.arrived.clear();
+            cap.on = true;
+        }
+        nap(1.0);                          // receive: the floor
+        const double t_down = monotonic();
+        const bool took = q->cw_key(true);
+        nap(1.0);
+        const double t_up = monotonic();
+        q->cw_key(false);
+        nap(1.2);                          // back in receive (KEY_HANG)
+        std::vector<double> t_dit;
+        for (int i = 0; i < DITS; ++i) {
+            t_dit.push_back(monotonic());
+            q->cw_key(true);
+            nap(DIT);
+            q->cw_key(false);
+            nap(DIT);
+        }
+        nap(1.5);
+        std::vector<cfloat> iq;
+        std::vector<std::pair<size_t, double>> arrived;
+        {
+            std::lock_guard<std::mutex> g(cap.lock);
+            cap.on = false;
+            iq.swap(cap.iq);
+            arrived.swap(cap.arrived);
+        }
+        q->set_mode(Mode::USB);
+        check("key down accepted, I/Q captured", took && iq.size() > 48000 * 5,
+              S(double(iq.size()) / 48000.0, "%.1f") + " s");
+        if (const char *out = std::getenv("HW_KEYIQ_OUT"); out && *out) {
+            if (FILE *f = std::fopen(out, "wb")) {
+                std::fwrite(iq.data(), sizeof(cfloat), iq.size(), f);
+                std::fclose(f);
+                note(std::string("I/Q written to ") + out);
+            }
+        }
+        if (iq.size() > 48000 * 5) {
+            // the sound card's clock against ours: the block that came soonest sets it
+            double t0 = 1e300, late = 0.0;
+            for (const auto &[n, when] : arrived)
+                t0 = std::min(t0, when - double(n) / 48000.0);
+            for (const auto &[n, when] : arrived)
+                late = std::max(late, when - (t0 + double(n) / 48000.0));
+            const auto ms_at = [&](double t) {
+                return size_t(std::clamp((t - t0) * 1000.0, 0.0, double(iq.size() / MS - 1)));
+            };
+            const auto median = [](std::vector<double> v) {
+                if (v.empty())
+                    return 0.0;
+                std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                return v[v.size() / 2];
+            };
+            const auto db = [](double p) { return 10.0 * std::log10(std::max(p, 1e-30)); };
+            const size_t a = ms_at(t_down), b = ms_at(t_up);
+
+            // where the carrier is: the spectrum 0.4 s into it against the one before it
+            const size_t N = 8192;
+            dsp::Fft fft(N);
+            const auto spectrum = [&](size_t start) {
+                std::vector<cfloat> x(N);
+                for (size_t i = 0; i < N; ++i)
+                    x[i] = iq[start + i] * float(0.5 - 0.5 * std::cos(2.0 * M_PI * double(i) / N));
+                fft.forward(x.data());
+                std::vector<double> p(N);
+                for (size_t i = 0; i < N; ++i)
+                    p[i] = std::norm(x[i]);
+                return p;
+            };
+            const std::vector<double> rx_sp = spectrum(a > 300 ? (a - 300) * MS : 0);
+            const std::vector<double> tx_sp = spectrum((a + 400) * MS);
+            const size_t peak = size_t(std::max_element(tx_sp.begin(), tx_sp.end()) - tx_sp.begin());
+            const double hz = (peak < N / 2 ? double(peak) : double(peak) - double(N)) * 48000.0 / N;
+            note("key down: strongest line at " + S(hz, "%+.0f") + " Hz in the I/Q, "
+                 + S(db(tx_sp[peak] / std::max(rx_sp[peak], 1e-30)), "%.1f") + " dB over the same bin in receive");
+
+            // the envelope, a millisecond at a time: all of the I/Q, and 1 kHz around that line
+            std::vector<double> wide(iq.size() / MS), narrow(iq.size() / MS);
+            for (size_t k = 0; k < wide.size(); ++k) {
+                double p = 0.0;
+                std::complex<double> sum = 0.0;
+                for (size_t i = k * MS; i < (k + 1) * MS; ++i) {
+                    p += std::norm(iq[i]);
+                    sum += std::complex<double>(iq[i]) * std::polar(1.0, -2.0 * M_PI * hz * double(i) / 48000.0);
+                }
+                wide[k] = p / MS;
+                narrow[k] = std::norm(sum / double(MS));
+            }
+            const auto part = [](const std::vector<double> &v, size_t from, size_t to) {
+                from = std::min(from, v.size());
+                to = std::clamp(to, from, v.size());
+                return std::vector<double>(v.begin() + from, v.begin() + to);
+            };
+            const double wide_rx = median(part(wide, 0, a > 50 ? a - 50 : 0)), wide_tx = median(part(wide, a + 300, b - 100));
+            const double nb_rx = median(part(narrow, 0, a > 50 ? a - 50 : 0)), nb_tx = median(part(narrow, a + 300, b - 100));
+            note("all of the I/Q: receive " + S(db(wide_rx), "%.1f") + " dBFS, key down " + S(db(wide_tx), "%.1f") + " dBFS");
+            note("1 kHz at the line: receive " + S(db(nb_rx), "%.1f") + " dBFS, key down " + S(db(nb_tx), "%.1f") + " dBFS");
+            check("the radio's keying shows in its I/Q (20 dB over receive)", db(nb_tx / std::max(nb_rx, 1e-30)) > 20.0,
+                  S(db(nb_tx / std::max(nb_rx, 1e-30)), "%.1f") + " dB");
+
+            // the edges: half way (in dB) between the two levels
+            const double thr = std::sqrt(std::max(nb_rx, 1e-30) * std::max(nb_tx, 1e-30));
+            std::vector<std::pair<size_t, size_t>> marks;      // ms up, ms down
+            for (size_t k = 1; k < narrow.size(); ++k) {
+                if (narrow[k] > thr && narrow[k - 1] <= thr)
+                    marks.push_back({k, narrow.size()});
+                else if (narrow[k] <= thr && narrow[k - 1] > thr && !marks.empty())
+                    marks.back().second = k;
+            }
+            const auto arrival = [&](size_t ms) {              // when the program had that sample
+                for (const auto &[n, when] : arrived)
+                    if (n > ms * MS)
+                        return when;
+                return 0.0;
+            };
+            std::string all;
+            for (const auto &[up, down] : marks)
+                all += " " + std::to_string(up) + "+" + std::to_string(down - up);
+            note("marks (ms into the capture + ms long):" + all);
+            if (!marks.empty()) {
+                const double at = t0 + double(marks[0].first) / 1000.0;
+                note("carrier: in the I/Q " + S((at - t_down) * 1000.0, "%.0f") + " ms after KD1 was written, in the program's hands "
+                     + S((arrival(marks[0].first) - t_down) * 1000.0, "%.0f") + " ms after (blocks of "
+                     + std::to_string(qmx::BLOCK) + ", up to " + S(late * 1000.0, "%.0f") + " ms late)");
+            }
+            // the dits: the marks that start after the first of them was keyed
+            std::vector<double> lag, len;
+            for (const auto &[up, down] : marks) {
+                const double at = t0 + double(up) / 1000.0;
+                if (at < t_dit[0] - 0.005 || lag.size() >= size_t(DITS))
+                    continue;
+                lag.push_back((at - t_dit[lag.size()]) * 1000.0);
+                len.push_back(double(down - up));
+            }
+            check("ten dits found in the I/Q", lag.size() == size_t(DITS), std::to_string(lag.size()) + " found");
+            if (!lag.empty()) {
+                const auto [l0, l1] = std::minmax_element(lag.begin(), lag.end());
+                const auto [d0, d1] = std::minmax_element(len.begin(), len.end());
+                note("dits: " + S(*l0, "%.0f") + " to " + S(*l1, "%.0f") + " ms after KD1 was written, "
+                     + S(*d0, "%.0f") + " to " + S(*d1, "%.0f") + " ms long (keyed " + S(DIT * 1000.0, "%.0f") + ")");
+            }
+        }
+        check("receive after the keying", wait_for(3.0, [&] { return !q->hw_tx; }) && num(ask(*q, "TQ")) == 0);
+        nap(0.6);
+    }
+
+    if (on("rkey")) {
+        constexpr int WPM = 25;
+        const std::string text = "EIT A 5";
+        const auto taken = [&] {
+            std::lock_guard<std::mutex> g(key_lock);
+            return std::exchange(key_log, {});
+        };
+        const auto blocks = [&] {
+            std::lock_guard<std::mutex> g(st.lock);
+            return st.blocks;
+        };
+        q->set_mode(Mode::CW);
+        q->cw_wpm = WPM;
+        nap(1.5);
+        taken();
+        const long blocks0 = blocks();
+        const double t_watch = monotonic();
+        q->watch_key = true;
+        nap(0.5);
+        check("nothing keyed: nothing told", taken().empty());
+        for (const bool prompt : {false, true}) {
+            // early sidetone: key down told at once, every mark 10 ms longer, every space shorter
+            const double more = prompt ? 0.010 : 0.0;
+            const std::string how = prompt ? " (early sidetone)" : "";
+            q->key_prompt = prompt;
+            // as a paddle would: the radio's keyer, and the driver knows nothing of it
+            q->post([text](QmxRadio::Cat &c) { c.set("KY " + text); return false; });
+            const std::vector<double> want = qmx::cw_edges(text, WPM);
+            nap(want.back() + 1.5);
+            const std::vector<std::pair<double, bool>> got = taken();
+            bool shape = got.size() == want.size();
+            double worst = 0.0;
+            std::string all;
+            for (size_t i = 0; i < got.size(); ++i) {
+                shape = shape && got[i].second == (i % 2 == 0);
+                if (i > 0 && i < want.size()) {
+                    const double len = got[i].first - got[i - 1].first;
+                    worst = std::max(worst, std::abs(len - (want[i] - want[i - 1] + (i % 2 ? more : -more))));
+                    all += S(len * 1000.0, " %.0f");
+                }
+            }
+            note("marks and spaces, ms" + how + ":" + all);
+            check("every element of the radio's keyer told" + how, shape,
+                  std::to_string(got.size()) + " edges, " + std::to_string(want.size()) + " sent");
+            check(prompt ? "each mark 10 ms longer, each space 10 ms shorter, within 7 ms" : "each as long as it was sent, within 7 ms", shape && worst < 0.007, S(worst * 1000.0, "%.1f") + " ms off at most");
+        }
+        q->key_prompt = false;
+        check("receive after it", wait_for(3.0, [&] { return !q->hw_tx; }));
+        const double rate = double(blocks() - blocks0) * qmx::BLOCK / (monotonic() - t_watch);
+        check("I/Q still whole while watching", std::abs(rate - 48000.0) < 1500.0 && q->streaming, S(rate, "%.0f") + " samples/s");
+        // a key of ours makes its own sidetone: not told again
+        const bool took = q->cw_key(true);
+        nap(0.3);
+        q->cw_key(false);
+        nap(1.2);
+        check("our own key (KD) is not told", took && taken().empty());
+        q->watch_key = false;
+        q->set_mode(Mode::USB);
+        q->cw_wpm = 20;
+        nap(0.6);
     }
 
     if (on("menu")) {

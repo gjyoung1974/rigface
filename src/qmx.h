@@ -17,8 +17,11 @@
 // to the transmit frequency for each over instead. Transmit keyed at the radio
 // itself (its PTT, key or paddle) is noticed by polling `IF;` (`TQ;` on
 // firmware without it) and shown as `hw_tx`; IF also carries the radio's RIT,
-// which the receiver follows through the LO that `PL;` reports. A key read by
-// this program (keyer.h) sends `KD1;` / `KD0;` itself.
+// which the receiver follows through the LO that `PL;` reports. In CW `TQ;`
+// follows the radio's keying element by element, and is answered within a
+// millisecond: asked often enough (watch_key) it times a sidetone for a key
+// plugged into the radio. A key read by this program (keyer.h) sends `KD1;` /
+// `KD0;` itself.
 //
 // Beyond the Radio interface: CW text for the radio's own keyer (`KY`, fed to
 // its 80-character buffer as it empties, at the speed set with `KS`), the SWR
@@ -134,6 +137,21 @@ public:
     /// thread; set before the radio is opened.
     std::function<void(const std::string &text, int wpm)> on_cw;
 
+    // ---- a key or paddle plugged into the radio itself
+    /// The radio's own keying, element by element (for a sidetone made here):
+    /// key down or up, taking effect at time `at` (monotonic(), a little
+    /// ahead: see QmxRadio::pause). Only while `watch_key`, in CW, and not
+    /// for what was keyed from here (cw_key, send_cw, TRANSMIT). From the
+    /// radio's thread; set before the radio is opened.
+    std::function<void(bool down, double at)> on_key;
+    /// Ask the radio whether it is keyed (`TQ;`) every couple of
+    /// milliseconds while in CW, for on_key.
+    std::atomic<bool> watch_key{false};
+    /// Tell key down as soon as the radio shows it, not 10 ms later: the
+    /// sidetone starts that much sooner, and every element is 10 ms longer
+    /// in it than it was sent (see QmxRadio::pause).
+    std::atomic<bool> key_prompt{false};
+
     // ---- jobs with the CAT port to themselves
     struct Cat {
         qmx::Query query;                  // "XX...;" -> reply without "XX", nothing on ?; / silence
@@ -187,6 +205,9 @@ private:
     void drop_jobs();
     void read_power();
     void key_hang(double now);
+    void pause(double secs);
+    void radio_key(bool down, double at);
+    bool radio_key_ = false;               // the radio's own key, as last told to on_key
 
     std::mutex write_lock_;                // the port: radio thread and cw_key()
     std::atomic<bool> key_down_{false};    // keyed by cw_key()

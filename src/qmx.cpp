@@ -600,6 +600,7 @@ void QmxRadio::run()
             fd_ = -1;
             key_down_ = key_rx_ = false;
         }
+        radio_key(false, monotonic());
         tx_state = TX_NONE;
         hw_tx = false;
         rit = 0;
@@ -764,8 +765,54 @@ void QmxRadio::session()
         else if (now - last_iq_ > 1.5 || !iq_)
             set_error(!audio_err.empty() ? audio_err
                                          : "no I/Q audio from the QMX on " + label_);
-        sleep_s(0.02);
+        pause(0.02);
     }
+}
+
+// The radio says it transmits (TQ1) a millisecond or two after its key goes
+// down, some 7 ms before there is RF, and goes on saying so until it is back
+// in receive, 10 ms after the key went up (measured, firmware 1_04_010: a
+// 48 ms dit reads 58 ms, the space after it 39). Key down is told that much
+// later, so an element is as long here as it was keyed, and the sidetone
+// follows the RF; or at once (key_prompt), for the sidetone to be sooner and
+// its elements that much too long.
+constexpr double KEY_TAIL = 0.010;
+constexpr double KEY_POLL = 0.002;         // seconds between two TQ;
+
+/// The loop's rest. In CW, when asked (watch_key), it is spent watching for
+/// the radio's own key or paddle: every element is told to on_key. Not while
+/// the keying is ours (the panel's transmission, cw_key's KD, text for the
+/// radio's keyer): whoever keyed has made the sidetone for it.
+void QmxRadio::pause(double secs)
+{
+    const auto ours = [this] { return tx_state != TX_NONE || key_rx_ || cw_sending || cw_stop_; };
+    const double end = monotonic() + secs;
+    if (watch_key && on_key && sent_mode_ == Mode::CW && mode_ == Mode::CW && !ours()) {
+        for (double now = monotonic(); now < end && alive_; now = monotonic()) {
+            const std::optional<long long> tq = to_int(query("TQ"));
+            // KD from cw_key() is written under the lock query() writes
+            // under: an answer that already shows it finds key_rx_ set
+            if (!tq || ours())
+                break;
+            now = monotonic();
+            keyed(now, *tq == 1);
+            radio_key(*tq == 1, now);
+            sleep_s(KEY_POLL);
+        }
+    }
+    if (!watch_key || mode_ != Mode::CW || ours())
+        radio_key(false, monotonic());     // no longer watched: no tone left sounding
+    if (const double left = end - monotonic(); left > 0.0)
+        sleep_s(left);
+}
+
+void QmxRadio::radio_key(bool down, double at)
+{
+    if (down == radio_key_)
+        return;
+    radio_key_ = down;
+    if (on_key)
+        on_key(down, down && !key_prompt ? at + KEY_TAIL : at);
 }
 
 /// Where is the tuned frequency within the I/Q? Ask for the real LO.
