@@ -42,6 +42,26 @@ void key(Panel &p, const char *name)
 
 int64_t vfo_freq(Panel &p) { return p.vfo()["freq"].integer(); }
 
+/// Keep the main loop in timer work for a while, as a slow or loaded machine
+/// would be: what the radio's thread posts to it (an idle callback) waits,
+/// while the panel goes on pushing its state to the radio, as tick() does
+/// when a real QMX moves its LO.
+gint64 busy_until = 0;
+
+void busy_loop(Panel &p, double secs)
+{
+    busy_until = g_get_monotonic_time() + gint64(secs * 1e6);
+    g_timeout_add(
+        1, +[](gpointer panel) -> gboolean {
+            auto *p = static_cast<Panel *>(panel);
+            p->set_knob("af", int(p->cfg["af"].integer()));   // any control pushes the lot
+            const gint64 end = g_get_monotonic_time() + 5000;
+            while (g_get_monotonic_time() < end) {
+            }
+            return g_get_monotonic_time() < busy_until ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+        }, &p);
+}
+
 /// The scope bin holding the strongest signal.
 size_t peak_bin(Panel &p)
 {
@@ -514,6 +534,9 @@ const std::vector<Step> STEPS = {
          p.cfg["qmx_start_at_radio"] = true;   // the simulated QMX is on 7.100 USB
          check("panel is elsewhere before the QMX", vfo_freq(p) != 7'100'000);
          p.start_demo("qmx");
+         // the radio's frequency reaches the panel late: until it has, the
+         // radio must not be sent to the panel's
+         busy_loop(p, 2.0);
      }},
     {4000, [](Panel &p) {
          check("QMX: started on the radio's frequency",
