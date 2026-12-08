@@ -1119,13 +1119,20 @@ void PanelCore::on_split(const std::shared_ptr<Radio> &r, bool on, std::optional
 void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
                      std::optional<Mode> mode)
 {
-    if (r != radio || tx_on || ext_tx)
+    if (r != radio)
         return;
-    if (f && r->rx_freq == *f) {           // the radio's frequency is the IF through a transverter
+    // A session starting on the radio's frequency (start_at_radio): the radio
+    // is sent nothing until this has taken its frequency and mode, whatever
+    // was stored in it meanwhile (tick() can come before this does)
+    const std::shared_ptr<QmxRadio> q = std::dynamic_pointer_cast<QmxRadio>(r);
+    const bool start = q && q->radio_leads;
+    if (!start && (tx_on || ext_tx))
+        return;
+    if (f && (start || r->rx_freq == *f)) {   // the radio's frequency is the IF through a transverter
         const int64_t rf = *f + (vfo()["freq"].integer() - radio_freq(vfo()["freq"].integer()));
         vfo()["freq"] = radio_freq(rf) == *f ? rf : *f;   // ... unless it left that band's IF
     }
-    if (mode && r->caps.has_mode(*mode) && r->mode() == *mode)
+    if (mode && r->caps.has_mode(*mode) && (start || r->mode() == *mode))
         vfo()["mode"] = mode_name(*mode);
     // Straight after a band key, and not on that band: the radio would not go
     // there. It took the band's mode all the same, and may have moved (a QMX
@@ -1143,6 +1150,8 @@ void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t>
         }
     }
     apply_all();
+    if (start)
+        q->radio_leads = false;            // from here on the panel's are the radio's
     if (refused) {
         show_caps();                       // the key goes off
         show_status();

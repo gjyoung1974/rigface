@@ -641,7 +641,8 @@ void QmxRadio::session()
     radio_split_.reset();
     need_lo_ = has_pl_ = has_ft_ = has_if_ = has_sr_ = true;
     sent_wpm_ = 0;
-    if (start_at_radio && !std::exchange(started_, true))
+    radio_leads = false;
+    if (start_at_radio)
         take_radio_vfo();
     double now = monotonic();
     last_iq_ = now;
@@ -658,40 +659,43 @@ void QmxRadio::session()
         } else if (tx_state != TX_NONE && !want_tx)
             end_tx();
 
-        const int64_t f = rx_freq;
-        if (f != sent_freq) {
-            set("FA" + std::to_string(f) + ";");
-            sent_freq = f;
-            t_set_ = t_moved_ = now;
-            need_lo_ = true;
-        }
-        // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
-        // within a band: FB on another band drags VFO A there too, so a split
-        // across bands moves VFO A for each over instead (as without FT).
-        // Split with both VFOs on one frequency is still split at the radio.
-        const int64_t tf = tx_freq;
-        const bool want = split || tf != f;
-        const bool use_b = want && qmx::same_band(f, tf);
-        if (use_b && tf != sent_tx_ && tx_state == TX_NONE) {
-            set("FB" + std::to_string(tf) + ";");
-            sent_tx_ = tf;
-        }
-        if ((want != split_ || use_b != split_b_) && tx_state == TX_NONE) {
-            // FT1 would receive on VFO B too. FT0 goes whatever has_ft_ says:
-            // the radio must not be left in split
-            if (use_b != split_b_ && (has_ft_ || !use_b))
-                set(use_b ? "FT2;" : "FT0;");
-            split_ = want;
-            split_b_ = use_b;
-            check_ft_ = use_b && has_ft_;
-        }
+        // not while the radio leads (start_at_radio): these are still the panel's
+        if (!radio_leads) {
+            const int64_t f = rx_freq;
+            if (f != sent_freq) {
+                set("FA" + std::to_string(f) + ";");
+                sent_freq = f;
+                t_set_ = t_moved_ = now;
+                need_lo_ = true;
+            }
+            // split: VFO B holds the transmit frequency, FT2 transmits on it. Only
+            // within a band: FB on another band drags VFO A there too, so a split
+            // across bands moves VFO A for each over instead (as without FT).
+            // Split with both VFOs on one frequency is still split at the radio.
+            const int64_t tf = tx_freq;
+            const bool want = split || tf != f;
+            const bool use_b = want && qmx::same_band(f, tf);
+            if (use_b && tf != sent_tx_ && tx_state == TX_NONE) {
+                set("FB" + std::to_string(tf) + ";");
+                sent_tx_ = tf;
+            }
+            if ((want != split_ || use_b != split_b_) && tx_state == TX_NONE) {
+                // FT1 would receive on VFO B too. FT0 goes whatever has_ft_ says:
+                // the radio must not be left in split
+                if (use_b != split_b_ && (has_ft_ || !use_b))
+                    set(use_b ? "FT2;" : "FT0;");
+                split_ = want;
+                split_b_ = use_b;
+                check_ft_ = use_b && has_ft_;
+            }
 
-        const Mode m = mode_;
-        if (m != sent_mode_ && md_code(m) && tx_state == TX_NONE) {
-            set("MD" + std::to_string(md_code(m)) + ";");
-            sent_mode_ = m;
-            t_set_ = t_moved_ = now;
-            need_lo_ = true;
+            const Mode m = mode_;
+            if (m != sent_mode_ && md_code(m) && tx_state == TX_NONE) {
+                set("MD" + std::to_string(md_code(m)) + ";");
+                sent_mode_ = m;
+                t_set_ = t_moved_ = now;
+                need_lo_ = true;
+            }
         }
 
         const int wpm = cw_wpm;
@@ -840,8 +844,12 @@ void QmxRadio::read_lo()
 /// is sent to it. What it does not answer is set from the panel as usual.
 void QmxRadio::take_radio_vfo()
 {
-    std::optional<long long> f = to_int(query("FA"));
-    const std::optional<long long> md = to_int(query("MD"));
+    // an answer lost here would send the radio to the panel's frequency after all
+    std::optional<long long> f, md;
+    for (int i = 0; i < 3 && alive_ && !(f && *f > 0); ++i)
+        f = to_int(query("FA"));
+    for (int i = 0; i < 3 && alive_ && !md; ++i)
+        md = to_int(query("MD"));
     const std::optional<Mode> name = md ? md_mode(*md) : std::nullopt;
     if (f && *f <= 0)
         f.reset();
@@ -855,8 +863,12 @@ void QmxRadio::take_radio_vfo()
         mode_ = *name;
         sent_mode_ = name;
     }
-    if ((f || name) && on_panel)
+    if ((f || name) && on_panel) {
+        // rx_freq and the mode can be set back to the panel's before it hears
+        // of this: nothing goes to the radio until it has (radio_leads)
+        radio_leads = true;
         on_panel(f ? std::optional<int64_t>(*f) : std::nullopt, name);
+    }
 }
 
 void QmxRadio::follow_panel(double now)
@@ -869,7 +881,7 @@ void QmxRadio::follow_panel(double now)
 /// The radio's own VFO A frequency and mode, as just read.
 void QmxRadio::follow(double now, std::optional<long long> f, std::optional<long long> md)
 {
-    if (now - t_set_ < 0.6 || dirty_)
+    if (now - t_set_ < 0.6 || dirty_ || radio_leads)   // leading: what it was on is still to be taken
         return;
     std::optional<Mode> name = md ? md_mode(*md) : std::nullopt;
     if (!(f && *f && *f != sent_freq && rx_freq == sent_freq))
