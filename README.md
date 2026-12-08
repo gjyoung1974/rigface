@@ -430,8 +430,9 @@ as the key port, since asserting DTR on it can key the radio. Config keys:
 session begins. Off (the default), the radio is moved to the band, frequency
 and mode this panel was last used on. On, the panel takes the radio's
 instead and sends it nothing until you tune — the one to choose if an
-antenna tuner or amplifier is set up for the band the radio is on. Config
-key: `qmx_start_at_radio`.
+antenna tuner or amplifier is set up for the band the radio is on. The same
+goes when the radio comes back after being unplugged or switched off with
+the panel left running. Config key: `qmx_start_at_radio`.
 
 The same things as config keys: `qmx_port` (empty = find the radio on USB),
 `qmx_iq_swap` (true if the scope is mirrored), `qmx_smeter_cal`
