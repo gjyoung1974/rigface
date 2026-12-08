@@ -112,9 +112,17 @@ public:
     std::atomic<bool> iq_balance{true};
     /// What the correction has found: the copy's level against its signal, dB.
     std::atomic<double> image_db{NAN};
-    /// Start where the radio is: on connecting, VFO A and the mode are read
-    /// from it (and told through on_panel) instead of being set from rx_freq.
+    /// Start where the radio is: when a session begins (connecting, and again
+    /// after the radio was unplugged or switched off), VFO A and the mode are
+    /// read from it (and told through on_panel) instead of being set from
+    /// rx_freq.
     bool start_at_radio = false;
+    /// Set while what was read then has yet to be taken up by whoever sets
+    /// rx_freq, tx_freq, split and the mode: until that is cleared (after
+    /// storing the radio's values in them) none of those is sent to the radio.
+    /// They may still hold where the panel was last, and the report through
+    /// on_panel may be a while in reaching it.
+    std::atomic<bool> radio_leads{false};
 
     // ---- RIT and SWR protection, as the radio reports them
     std::atomic<int> rit{0};               // Hz, set at the radio
@@ -228,7 +236,6 @@ private:
     std::optional<Mode> sent_mode_;
     double t_set_ = 0.0;
     bool need_lo_ = true;
-    bool started_ = false;                 // start_at_radio is for the first session only
     bool has_pl_ = true;
     int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
     bool split_ = false;                   // split: transmitting elsewhere
