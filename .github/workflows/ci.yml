@@ -2,7 +2,7 @@
 #
 #   build      every distribution x amd64/arm64: build, unit tests, the GUI
 #              smoke test under Xvfb, and a .deb for that distribution
-#   macos      arm64 and x86_64: build, unit tests, and a self-contained
+#   macos      arm64 (x86_64 is commented out for now): build, unit tests, and a self-contained
 #              Rigface.app in a .dmg, started with Homebrew out of reach
 #              (no GUI smoke test: untried on a hosted runner)
 #   windows    x86_64, in MSYS2 (UCRT64) on Windows: build, unit tests, a
@@ -131,7 +131,9 @@ jobs:
       matrix:
         include:
           - { arch: arm64, runner: macos-15 }
-          - { arch: x86_64, runner: macos-15-intel }
+          # Intel Macs: off for now. It is by far the slowest job, and it
+          # is not known that anyone uses the result.
+          # - { arch: x86_64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Install dependencies
