@@ -67,7 +67,8 @@ std::vector<uint8_t> pack24(const std::vector<cfloat> &x);
 int serve(int port = 1024, const std::string &host = "0.0.0.0", bool verbose = false,
           int parent = 0, const std::atomic<bool> *stop = nullptr);
 
-/// Simulated QMX. Prints the CAT pseudo-terminal's path, then runs.
+/// Simulated QMX. Prints the CAT pseudo-terminal's path (on Windows, the
+/// name of the pipe that stands in for one), then runs.
 int serve_qmx(int iq_port, int parent = 0);
 
 }  // namespace rigface::sim

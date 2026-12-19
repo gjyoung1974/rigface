@@ -62,7 +62,8 @@ struct Port {
     std::string name;
 };
 
-/// QMX radios plugged into this machine (qmx_usb_linux.cpp, qmx_usb_mac.cpp).
+/// QMX radios plugged into this machine (qmx_usb_linux.cpp, qmx_usb_mac.cpp,
+/// qmx_usb_win.cpp).
 std::vector<Port> find();
 
 /// A serial port named by the user, with the sound card of its USB device.
@@ -70,8 +71,17 @@ Port port_at(const std::string &tty);
 
 /// Open a port's CAT line: a descriptor to read, write and select() on, not
 /// blocking. Throws IoError. A serial port's device node on the desktop
-/// (qmx_serial.cpp); the iPad app has its own, behind its USB driver.
+/// (qmx_serial.cpp); the iPad app has its own, behind its USB driver. On
+/// Windows, where a COM port is no descriptor, it is a number that only the
+/// three calls below understand (qmx_serial_win.cpp).
 int open_serial(const std::string &tty);
+
+/// What arrives on an open_serial() port within `timeout` seconds: the number
+/// of bytes, 0 if nothing did. Throws IoError once the port is gone.
+size_t serial_read(int fd, char *buf, size_t len, double timeout);
+/// Throws IoError. Safe from another thread than the one that is reading.
+void serial_write(int fd, const char *data, size_t len);
+void serial_close(int fd);
 
 Caps caps();
 

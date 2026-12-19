@@ -6,11 +6,17 @@
 #include <filesystem>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <chrono>
+#include <windows.h>
+#include <mmsystem.h>
+#else
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include "radio.h"
 
@@ -104,6 +110,125 @@ bool Keyer::step(double now, bool dit, bool dah)
 
 // ---- serial port -------------------------------------------------------------
 
+#ifdef _WIN32
+// A COM port's modem control lines. DTR and RTS are driven as on the other
+// systems; CTS and DSR are read every millisecond, for which Windows has to
+// be asked to tick that often (it wakes sleepers every 15.6 ms otherwise).
+
+namespace {
+
+std::string error_text(DWORD code)
+{
+    char text[256] = "";
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0, text,
+                   sizeof text, nullptr);
+    std::string out = text;
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' '
+                            || out.back() == '.'))
+        out.pop_back();
+    return out.empty() ? "error " + std::to_string(code) : out;
+}
+
+}  // namespace
+
+std::vector<std::string> ports()
+{
+    // every serial port the system has, by the names it gives them (COM3 ...)
+    std::vector<std::string> out;
+    HKEY key;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ, &key)
+        != ERROR_SUCCESS)
+        return out;
+    for (DWORD i = 0;; ++i) {
+        char name[256], value[256];
+        DWORD name_len = sizeof name, value_len = sizeof value - 1, type = 0;
+        if (RegEnumValueA(key, i, name, &name_len, nullptr, &type, reinterpret_cast<BYTE *>(value),
+                          &value_len) != ERROR_SUCCESS)
+            break;
+        value[value_len] = '\0';
+        if (type == REG_SZ && value[0])
+            out.emplace_back(value);
+    }
+    RegCloseKey(key);
+    std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) {
+        return a.size() != b.size() ? a.size() < b.size() : a < b;      // COM9 before COM10
+    });
+    return out;
+}
+
+Paddle::Paddle(const std::string &port_, Mode mode, double wpm, bool swap,
+               std::function<void(bool)> on_key)
+    : port(port_), swap_(swap), on_key_(std::move(on_key))
+{
+    keyer_.mode = mode;
+    keyer_.wpm = wpm;
+    const std::string path = port.rfind("\\\\", 0) == 0 ? port : "\\\\.\\" + port;
+    const HANDLE h = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                 OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        throw std::runtime_error(port + ": " + error_text(GetLastError()));
+    DWORD lines = 0;
+    if (!GetCommModemStatus(h, &lines)) {
+        CloseHandle(h);
+        throw std::runtime_error(port + " has no modem control lines");
+    }
+    EscapeCommFunction(h, SETDTR);         // the supply for the key's contacts
+    EscapeCommFunction(h, SETRTS);
+    fd_ = reinterpret_cast<intptr_t>(h);
+    timeBeginPeriod(1);
+    thread_ = std::thread(&Paddle::run, this);
+}
+
+Paddle::~Paddle()
+{
+    alive_ = false;
+    if (thread_.joinable())
+        thread_.join();
+    timeEndPeriod(1);
+    CloseHandle(reinterpret_cast<HANDLE>(fd_));
+}
+
+std::string Paddle::error() const
+{
+    std::lock_guard<std::mutex> g(err_lock_);
+    return error_;
+}
+
+void Paddle::run()
+{
+    const HANDLE h = reinterpret_cast<HANDLE>(fd_);
+    bool down = false, stuck = false;
+    double down_at = 0.0;
+    while (alive_) {
+        DWORD lines = 0;
+        if (!GetCommModemStatus(h, &lines)) {
+            std::lock_guard<std::mutex> g(err_lock_);
+            error_ = port + ": " + error_text(GetLastError());
+            break;
+        }
+        bool dit = lines & MS_CTS_ON, dah = lines & MS_DSR_ON;
+        if (swap_)
+            std::swap(dit, dah);
+        const double now = monotonic();
+        bool key = keyer_.step(now, dit, dah);
+        if (stuck)                         // held up until the contacts open again
+            stuck = dit || dah;
+        if (key && down && now - down_at > MAX_KEY_DOWN)
+            stuck = true;
+        if (stuck)
+            key = false;
+        if (key != down) {
+            down = key;
+            down_at = now;
+            on_key_(down);
+        }
+        Sleep(1);
+    }
+    alive_ = false;
+    if (down)
+        on_key_(false);
+}
+#else
 std::vector<std::string> ports()
 {
     std::vector<std::string> out;
@@ -192,5 +317,7 @@ void Paddle::run()
     if (down)
         on_key_(false);
 }
+
+#endif
 
 }  // namespace rigface::keyer

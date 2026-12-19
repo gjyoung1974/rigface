@@ -10,7 +10,11 @@ namespace rigface {
 
 namespace {
 
+#ifdef _WIN32
+const char FONT[] = "Segoe UI";            // every Windows has it
+#else
 const char FONT[] = "DejaVu Sans";
+#endif
 
 void font(cairo_t *cr, double size, bool bold = true)
 {

@@ -2,8 +2,12 @@
 // so that every command runs on the GTK thread like the panel's own controls.
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <winsock2.h>                      // IPPROTO_TCP, TCP_NODELAY
+#else
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#endif
 
 #include <gio/gio.h>
 

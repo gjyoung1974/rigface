@@ -15,15 +15,15 @@
 #include <fstream>
 #include <sstream>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <pwd.h>
+#include "net.h"
 #include <strings.h>
-#include <sys/socket.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#else
+#include <pwd.h>
 #include <sys/wait.h>
-#include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <climits>
 #include <mach-o/dyld.h>
@@ -188,7 +188,8 @@ const char *band_of(double freq)
 
 int free_udp_port()
 {
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    net::init();
+    int s = int(socket(AF_INET, SOCK_DGRAM, 0));
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -198,10 +199,118 @@ int free_udp_port()
         && getsockname(s, reinterpret_cast<sockaddr *>(&a), &len) == 0)
         port = ntohs(a.sin_port);
     if (s >= 0)
-        close(s);
+        net::close(s);
     return port;
 }
 
+#ifdef _WIN32
+/// `rigface-sim.exe`, which is installed next to this program.
+std::string sim_path()
+{
+    const std::string path = exe_dir() + "rigface-sim.exe";
+    return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES ? path : "rigface-sim.exe";
+}
+
+/// One argument as CreateProcess's command line carries it (the rules are
+/// those of CommandLineToArgvW: backslashes count only before a quote).
+std::string quoted(const std::string &arg)
+{
+    if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos)
+        return arg;
+    std::string out = "\"";
+    size_t slashes = 0;
+    for (const char c : arg) {
+        if (c == '\\') {
+            ++slashes;
+        } else {
+            if (c == '"')
+                out.append(slashes + 1, '\\');
+            slashes = 0;
+        }
+        out += c;
+    }
+    out.append(slashes, '\\');
+    return out + "\"";
+}
+
+/// Start the simulator. With out_fd its standard output comes back on a pipe,
+/// otherwise it is discarded. Returns 0 if it could not be started, else the
+/// process's handle (in the type the other systems keep a process id in).
+pid_t spawn_sim(std::vector<std::string> args, int *out_fd)
+{
+    args.insert(args.begin(), sim_path());
+    args.push_back("--parent");
+    args.push_back(std::to_string(GetCurrentProcessId()));
+    std::string line;
+    for (const std::string &a : args)
+        line += (line.empty() ? "" : " ") + quoted(a);
+
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (out_fd) {
+        if (!CreatePipe(&rd, &wr, &inherit, 0))
+            return 0;
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    } else {
+        wr = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                         OPEN_EXISTING, 0, nullptr);
+    }
+    STARTUPINFOA si = {};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi = {};
+    // no console window of its own: it is a console program, the panel is not
+    const bool ok = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                   nullptr, nullptr, &si, &pi);
+    if (wr && wr != INVALID_HANDLE_VALUE)
+        CloseHandle(wr);
+    if (!ok) {
+        if (rd)
+            CloseHandle(rd);
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    if (out_fd)
+        *out_fd = _open_osfhandle(intptr_t(rd), 0);
+    return pid_t(intptr_t(pi.hProcess));
+}
+
+/// End a process spawn_sim() started, and wait until it has.
+void end_process(pid_t pid)
+{
+    const HANDLE process = HANDLE(intptr_t(pid));
+    TerminateProcess(process, 0);
+    WaitForSingleObject(process, 5000);
+    CloseHandle(process);
+}
+
+/// The first line a process prints, or "" if none arrives in time.
+std::string read_line(int fd, double timeout)
+{
+    std::string line;
+    const HANDLE pipe = HANDLE(_get_osfhandle(fd));
+    const double end = monotonic() + timeout;
+    for (;;) {
+        DWORD there = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &there, nullptr))
+            return "";                     // it ended without one
+        if (!there) {
+            if (monotonic() >= end)
+                return "";
+            Sleep(5);
+            continue;
+        }
+        char c;
+        if (_read(fd, &c, 1) != 1)
+            return "";
+        if (c == '\n')
+            return trim(line);
+        line += c;
+    }
+}
+#else
 /// `rigface-sim`, which is installed next to this program.
 std::string sim_path()
 {
@@ -247,6 +356,13 @@ pid_t spawn_sim(std::vector<std::string> args, int *out_fd)
     return pid > 0 ? pid : 0;
 }
 
+/// End a process spawn_sim() started, and wait until it has.
+void end_process(pid_t pid)
+{
+    kill(pid, SIGTERM);
+    waitpid(pid, nullptr, 0);
+}
+
 /// The first line a process prints, or "" if none arrives in time.
 std::string read_line(int fd, double timeout)
 {
@@ -265,6 +381,7 @@ std::string read_line(int fd, double timeout)
         line += c;
     }
 }
+#endif
 
 }  // namespace
 
@@ -319,6 +436,14 @@ int64_t unix_now()
 std::string exe_dir()
 {
     char buf[4096];
+#ifdef _WIN32
+    const DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
+    if (n == 0 || n >= sizeof buf)
+        return "";
+    std::string exe(buf, n);
+    exe.erase(exe.find_last_of("\\/") + 1);
+    return exe;
+#else
 #ifdef __APPLE__
     uint32_t size = sizeof buf;
     char real[PATH_MAX];
@@ -333,6 +458,7 @@ std::string exe_dir()
     std::string dir(buf, size_t(n));
     dir.erase(dir.rfind('/') + 1);
     return dir;
+#endif
 }
 
 
@@ -348,6 +474,15 @@ void set_config_dir(const std::string &dir)
 static std::string config_file(const char *program)
 {
     std::string base = config_dir_;
+#ifdef _WIN32
+    if (base.empty()) {                    // C:\Users\<name>\AppData\Roaming
+        const char *appdata = std::getenv("APPDATA");
+        base = appdata ? appdata : ".";
+    }
+    while (base.size() > 1 && (base.back() == '/' || base.back() == '\\'))
+        base.pop_back();
+    return base + "\\" + program + "\\config.json";
+#else
     if (base.empty()) {
         const char *xdg = std::getenv("XDG_CONFIG_HOME");
         if (xdg && xdg[0] == '/') {
@@ -363,6 +498,7 @@ static std::string config_file(const char *program)
     while (base.size() > 1 && base.back() == '/')
         base.pop_back();
     return base + "/" + program + "/config.json";
+#endif
 }
 
 std::string config_path()
@@ -1306,10 +1442,8 @@ void PanelCore::stop_sim()
     sim = 0;
     return;
 #endif
-    if (sim > 0) {
-        kill(sim, SIGTERM);
-        waitpid(sim, nullptr, 0);
-    }
+    if (sim > 0)
+        end_process(sim);
     sim = 0;
     if (sim_fd_ >= 0)
         close(sim_fd_);
@@ -2093,6 +2227,7 @@ void PanelCore::stop_digi_audio()
         digi_out_.swap(out);
     }
     out.reset();
+#ifdef RIGFACE_LOOPBACK
     for (int &pid : loopbacks_) {
         if (pid > 0) {
             kill(pid, SIGTERM);
@@ -2100,6 +2235,7 @@ void PanelCore::stop_digi_audio()
         }
         pid = 0;
     }
+#endif
 }
 
 void PanelCore::start_digi_audio()
@@ -2417,7 +2553,11 @@ bool PanelCore::start_recording(const std::string &dir)
     char when[32] = "";
     const std::time_t t = std::time(nullptr);
     std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &t);
+#else
     gmtime_r(&t, &utc);
+#endif
     std::strftime(when, sizeof when, "%Y%m%d-%H%M%SZ", &utc);
     const int64_t f = vfo()["freq"].integer();
     const std::string path = fmt("%s/rigface-%s-%lld.%03dkHz-%s.wav", dir.c_str(), when,

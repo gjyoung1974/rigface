@@ -35,6 +35,9 @@ void init()
 /// top of either.
 std::string prompt_sink(const std::string &sink)
 {
+    // WASAPI: the shortest period the device has, in place of the 10 ms default
+    if (sink.rfind("wasapi2sink", 0) == 0 && sink.find("low-latency=") == std::string::npos)
+        return sink + " low-latency=true";
     if (sink.rfind("pulsesink", 0) != 0)
         return sink;
     std::string out = sink;
@@ -48,6 +51,14 @@ std::string prompt_sink(const std::string &sink)
 
 std::string default_sink()
 {
+#ifdef _WIN32
+    // the device the user has made the default; autoaudiosink would also take
+    // the older DirectSound and WASAPI elements, which wait longer
+    if (GstElementFactory *f = gst_element_factory_find("wasapi2sink")) {
+        gst_object_unref(f);
+        return "wasapi2sink";
+    }
+#endif
     if (GstElementFactory *f = gst_element_factory_find("pulsesink")) {
         gst_object_unref(f);
         return "pulsesink buffer-time=80000 latency-time=20000";
@@ -170,7 +181,7 @@ const char *api_of(const std::string &element)
         return "PulseAudio";
     if (element.rfind("alsa", 0) == 0)
         return "ALSA";
-    return nullptr;
+    return nullptr;                        // one API on macOS, and one taken on Windows
 }
 
 // ---- devices -----------------------------------------------------------------
@@ -205,6 +216,12 @@ std::vector<AudioDevice> list_devices(bool sources, bool ending = false)
             gst_object_ref_sink(el);
             std::string element = describe(el);
             gst_object_unref(el);
+#ifdef _WIN32
+            // Windows has every device three times over: WASAPI as GStreamer
+            // does it now, as it did before, and DirectSound. The first only.
+            if (element.rfind("wasapi2", 0) != 0)
+                element.clear();
+#endif
             // PipeWire names the device by a serial number that changes when it is
             // plugged in again; its node name does not.
             if (element.rfind("pipewire", 0) == 0 && !node.empty())

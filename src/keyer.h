@@ -9,6 +9,7 @@
 // Paddle is the serial port and the thread that polls it.
 #pragma once
 
+#include <cstdint>
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -76,7 +77,7 @@ public:
 private:
     void run();
 
-    int fd_ = -1;
+    intptr_t fd_ = -1;                     // the port's descriptor; on Windows its handle
     bool swap_;
     Keyer keyer_;
     std::function<void(bool)> on_key_;

@@ -13,7 +13,9 @@
 #include <sys/stat.h>
 #endif
 
+#ifndef _WIN32
 #include <glib-unix.h>
+#endif
 
 #include "protocol.h"
 #include "qmx.h"
@@ -160,6 +162,28 @@ void use_bundle()
     // the certificate authorities for the POTA feed (see https_get)
     if (access((res + "/etc/cert.pem").c_str(), R_OK) == 0)
         set("RIGFACE_CA_FILE", res + "/etc/cert.pem");
+}
+#endif
+
+#ifdef _WIN32
+/// In the folder packaging/build-winzip.sh makes, GTK, GStreamer and GIO find
+/// their files next to their DLLs by themselves. What is left is to keep
+/// GStreamer off another copy's plugins that the environment may name, and to
+/// give it a list of plugins of its own (the default one is shared by every
+/// program built this way). Does nothing for a program run from the build
+/// directory.
+void use_bundle()
+{
+    const std::string plugins = exe_dir() + "lib\\gstreamer-1.0";
+    if (!g_file_test(plugins.c_str(), G_FILE_TEST_IS_DIR))
+        return;
+    for (const char *name : {"GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH",
+                             "GST_REGISTRY", "GTK_PATH", "GTK_THEME", "GIO_EXTRA_MODULES"})
+        g_unsetenv(name);
+    g_setenv("GST_PLUGIN_SYSTEM_PATH_1_0", plugins.c_str(), TRUE);
+    const std::string cache = std::string(g_get_user_cache_dir()) + "\\rigface";
+    g_mkdir_with_parents(cache.c_str(), 0755);
+    g_setenv("GST_REGISTRY_1_0", (cache + "\\gst-registry.bin").c_str(), TRUE);
 }
 #endif
 
@@ -734,7 +758,7 @@ std::string Panel::recordings_dir()
     if (const std::string dir = cfg["rec_dir"].str(); !dir.empty())
         return dir;
     const char *music = g_get_user_special_dir(G_USER_DIRECTORY_MUSIC);
-    return std::string(music ? music : g_get_home_dir()) + "/Rigface";
+    return std::string(music ? music : g_get_home_dir()) + G_DIR_SEPARATOR_S "Rigface";
 }
 
 void Panel::toggle_record()
@@ -1653,7 +1677,10 @@ void Panel::on_close()
 
 // ---- command line ----------------------------------------------------------------------
 
-#ifdef __APPLE__
+#if defined(_WIN32)
+#define QMX_TTY "COM3"
+#define SINK_EXAMPLE "directsoundsink"
+#elif defined(__APPLE__)
 #define QMX_TTY "/dev/cu.usbmodem14201"
 #define SINK_EXAMPLE "osxaudiosink device=73"
 #else
@@ -1687,7 +1714,7 @@ static void usage(FILE *to)
 
 int run_app(int argc, char **argv)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     use_bundle();
 #endif
     Args args;
@@ -1770,6 +1797,7 @@ int run_app(int argc, char **argv)
                      &session);
     g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(quit));
     g_object_unref(quit);
+#ifndef _WIN32
     // Ctrl-C and `kill` close the window properly: transmit off, settings saved.
     for (int sig : {SIGINT, SIGTERM})
         g_unix_signal_add(sig, +[](gpointer data) -> gboolean {
@@ -1778,6 +1806,7 @@ int run_app(int argc, char **argv)
                 gtk_window_close(GTK_WINDOW(s->panel->win));
             return G_SOURCE_CONTINUE;
         }, &session);
+#endif
     const int status = g_application_run(G_APPLICATION(app), 0, nullptr);
     session.panel.reset();
     g_object_unref(app);
