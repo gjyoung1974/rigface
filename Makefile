@@ -18,6 +18,7 @@
 #   make windows    build/windows/rigface.exe, cross-compiled here for 64-bit Windows
 #   make winzip     that with its DLLs, in build/rigface-<version>-windows-x64.zip
 #                   (see "Windows" below and packaging/build-winzip.sh)
+#   make wininstaller  that as rigface-<version>-windows-x64-setup.exe (needs NSIS)
 #   make clean
 #
 # Packages needed for the front panel (Debian / Ubuntu / Raspberry Pi OS):
@@ -28,9 +29,10 @@
 # Windows. Either on Windows itself, in an MSYS2 UCRT64 shell, where the
 # targets above work as they are (winzip in place of deb):
 #   pacman -S make zip mingw-w64-ucrt-x86_64-{gcc,pkgconf,gtk4,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad,glib-networking,librsvg,adwaita-icon-theme}
+# (and mingw-w64-ucrt-x86_64-nsis for the installer, -imagemagick for the icon)
 # or from Linux, with a cross compiler and MSYS2's builds of the libraries,
 # which packaging/fetch-win-sysroot.py downloads (into WIN_SYSROOT):
-#   sudo apt install g++-mingw-w64-ucrt64 zstd zip
+#   sudo apt install g++-mingw-w64-ucrt64 zstd zip          (nsis for the installer)
 #   make windows        (or any other target with CROSS=x86_64-w64-mingw32ucrt-)
 # With Wine installed, `make windows-test` runs the unit tests on the result.
 
@@ -105,7 +107,7 @@ SIM     := $(BUILD)/rigface-sim$(EXE)
 
 # Only the front panel needs GTK and GStreamer: the simulator builds without
 # them, so their absence is an error only when the front panel is asked for.
-ifneq ($(filter gui check hwtest install deb appimage app dmg winzip $(RIGFACE) $(BUILD)/smoke_gui$(EXE) $(BUILD)/hw_qmx$(EXE),$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
+ifneq ($(filter gui check hwtest install deb appimage app dmg winzip wininstaller $(RIGFACE) $(BUILD)/smoke_gui$(EXE) $(BUILD)/hw_qmx$(EXE),$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
   MISSING := $(strip $(foreach p,$(PKGS),$(if $(shell $(PKG_CONFIG) --exists $(p) && echo ok),,$(p))))
   ifneq ($(MISSING),)
     $(error Missing development packages for: $(MISSING). See the top of this Makefile)
@@ -318,9 +320,15 @@ windows-test:
 ifeq ($(OS),windows)
 winzip: gui
 	BUILD=$(BUILD) WIN_SYSROOT=$(WIN_SYSROOT) OBJDUMP=$(CROSS)objdump packaging/build-winzip.sh
+
+wininstaller: winzip
+	BUILD=$(BUILD) packaging/build-wininstaller.sh
 else
 winzip: windows
 	$(WIN_MAKE) winzip
+
+wininstaller: windows
+	$(WIN_MAKE) wininstaller
 endif
 
 # The iPad and Android apps (ios/, android/), built by Xcode and Gradle.
@@ -336,5 +344,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg windows windows-test winzip ipa apk clean
+.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg windows windows-test winzip wininstaller ipa apk clean
 -include $(wildcard $(BUILD)/*.d)

@@ -5,10 +5,11 @@
 #   macos      arm64 and x86_64: build, unit tests, and a self-contained
 #              Rigface.app in a .dmg, started with Homebrew out of reach
 #              (no GUI smoke test: untried on a hosted runner)
-#   windows    x86_64, in MSYS2 (UCRT64) on Windows: build, unit tests, and a
-#              folder with its own GTK and GStreamer in a .zip, unpacked
-#              elsewhere and started (no GUI smoke test; not yet part of a
-#              release: untried on a radio)
+#   windows    x86_64, in MSYS2 (UCRT64) on Windows: build, unit tests, a
+#              folder with its own GTK and GStreamer in a .zip, and an
+#              installer of that folder (NSIS, unsigned), which is run
+#              silently, the installed program started, and uninstalled
+#              (no GUI smoke test; untried on a radio)
 #   ipad       the iPad app (ios/): built for the simulator, and compiled for
 #              a real iPad together with its USB driver into an .ipa; unsigned
 #              (it must be signed again before an iPad installs it), not run
@@ -22,8 +23,9 @@
 #              plus a riscv64 AppImage
 #   appimage   x86_64 and aarch64 AppImages built in Debian bookworm, then
 #              started on Ubuntu 26.10 with no GTK or GStreamer installed
-#   release    on a v* tag: every .deb, AppImage, .dmg, the .ipa and the .apk,
-#              and SHA256SUMS, as assets of a GitHub release
+#   release    on a v* tag: every .deb, AppImage, .dmg, the Windows installer
+#              and .zip, the .ipa and the .apk, and SHA256SUMS, as assets of
+#              a GitHub release
 #
 # Packages are named rigface_<version>_<distro>_<arch>.deb; the version is
 # the tag (v1.2.3 -> 1.2.3) or git describe (see packaging/version.sh).
@@ -183,7 +185,7 @@ jobs:
             mingw-w64-ucrt-x86_64-gst-plugins-base mingw-w64-ucrt-x86_64-gst-plugins-good
             mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-glib-networking
             mingw-w64-ucrt-x86_64-librsvg mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-imagemagick
+            mingw-w64-ucrt-x86_64-imagemagick mingw-w64-ucrt-x86_64-nsis
       - name: Build
         run: make -j4 gui
       - name: Unit tests
@@ -191,7 +193,7 @@ jobs:
       - name: Package
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
-          make winzip
+          make wininstaller                # the .zip too
       - name: Start the packaged program, away from MSYS2's libraries
         run: |
           mkdir /tmp/unpacked && unzip -q build/rigface-*-windows-x64.zip -d /tmp/unpacked
@@ -199,10 +201,25 @@ jobs:
           PATH=/c/Windows/System32:/c/Windows ./rigface.exe --help | tee /tmp/help.txt
           grep -q rigctld /tmp/help.txt
           PATH=/c/Windows/System32:/c/Windows ./rigface-sim.exe --help | grep -q qmx
+      - name: Install, start what was installed, uninstall
+        # /S: without its windows. The runner's user is an administrator.
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem build\rigface-*-windows-x64-setup.exe).FullName
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          $dir = "$env:ProgramFiles\Rigface"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $help = & "$dir\rigface.exe" --help | Out-String
+          if ($help -notmatch 'rigctld') { throw "the installed rigface.exe did not start" }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Rigface.lnk")) { throw "no Start menu entry" }
+          Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir"
+          if (Test-Path "$dir\rigface.exe") { throw "the uninstaller left rigface.exe" }
       - uses: actions/upload-artifact@v4
         with:
           name: rigface-windows-x64
-          path: build/rigface-*-windows-x64.zip
+          path: |
+            build/rigface-*-windows-x64.zip
+            build/rigface-*-windows-x64-setup.exe
           if-no-files-found: error
 
   ipad:
@@ -471,7 +488,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, macos, ipad, android, appimage, appimage-test]   # riscv64: off for now
+    needs: [build, macos, windows, ipad, android, appimage, appimage-test]   # riscv64: off for now
     runs-on: ubuntu-24.04
     permissions:
       contents: write
