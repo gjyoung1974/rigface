@@ -6,12 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "net.h"
 
 namespace rigface {
 
@@ -48,18 +43,19 @@ void sleep_s(double s)
 }
 
 /// Wait up to `timeout` seconds for a datagram; -1 with errno = EAGAIN if none came.
-ssize_t recv_wait(int sock, uint8_t *buf, size_t len, double timeout, sockaddr_in *from = nullptr)
+long recv_wait(int sock, uint8_t *buf, size_t len, double timeout, sockaddr_in *from = nullptr)
 {
-    pollfd p = {sock, POLLIN, 0};
-    int r = poll(&p, 1, std::max(0, int(timeout * 1000)));
+    const int r = net::wait_readable(sock, std::max(0, int(timeout * 1000)));
     if (r == 0) {
         errno = EAGAIN;
         return -1;
     }
+    errno = EIO;                           // Winsock leaves errno alone
     if (r < 0)
         return -1;
     socklen_t flen = sizeof *from;
-    return recvfrom(sock, buf, len, 0, reinterpret_cast<sockaddr *>(from), from ? &flen : nullptr);
+    return long(recvfrom(sock, reinterpret_cast<char *>(buf), len, 0,
+                         reinterpret_cast<sockaddr *>(from), from ? &flen : nullptr));
 }
 
 bool resolve(const std::string &host, int port, sockaddr_in &out)
@@ -84,11 +80,10 @@ std::vector<Found> discover(std::vector<std::string> targets, int port, double t
     if (targets.empty())
         targets = {"255.255.255.255", "127.0.0.1"};
     std::vector<Found> found;
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    int s = net::udp_socket();
     if (s < 0)
         return found;
-    int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+    net::set_option(s, SOL_SOCKET, SO_BROADCAST, 1);
     sockaddr_in any = {};
     any.sin_family = AF_INET;
     bind(s, reinterpret_cast<sockaddr *>(&any), sizeof any);
@@ -96,7 +91,8 @@ std::vector<Found> discover(std::vector<std::string> targets, int port, double t
     for (const std::string &t : targets) {
         sockaddr_in to;
         if (resolve(t, port, to))
-            sendto(s, msg, sizeof msg, 0, reinterpret_cast<sockaddr *>(&to), sizeof to);
+            sendto(s, reinterpret_cast<const char *>(msg), sizeof msg, 0,
+                   reinterpret_cast<sockaddr *>(&to), sizeof to);
     }
     const double end = monotonic() + timeout;
     for (;;) {
@@ -105,7 +101,7 @@ std::vector<Found> discover(std::vector<std::string> targets, int port, double t
             break;
         uint8_t d[1500];
         sockaddr_in from = {};
-        ssize_t n = recv_wait(s, d, sizeof d, left, &from);
+        const long n = recv_wait(s, d, sizeof d, left, &from);
         if (n < 0) {
             if (errno == EAGAIN)
                 break;
@@ -135,7 +131,7 @@ std::vector<Found> discover(std::vector<std::string> targets, int port, double t
                 found.push_back(f);
         }
     }
-    ::close(s);
+    net::close(s);
     std::stable_sort(found.begin(), found.end(),
                      [](const Found &a, const Found &b) { return a.busy < b.busy; });
     return found;
@@ -180,19 +176,30 @@ HpsdrRadio::~HpsdrRadio()
 void HpsdrRadio::open(const std::string &addr, int port)
 {
     close();
+    net::init();
     sockaddr_in to;
     if (!resolve(addr, port, to))
         throw IoError("unknown address");
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    int s = net::udp_socket();
     if (s < 0)
-        throw IoError(std::strerror(errno));
-    int size = 1 << 21;
-    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+        throw IoError(net::last_error());
+    net::set_option(s, SOL_SOCKET, SO_RCVBUF, 1 << 21);
+#ifdef _WIN32
+    // Not connected there: a connected UDP socket is told of every datagram
+    // the radio's machine refused (the simulator, not yet started), and what
+    // becomes of it after that is not to be relied on. run() sends to the
+    // address and takes only what comes from it, which is what connecting does.
+    sockaddr_in any = {};
+    any.sin_family = AF_INET;
+    if (bind(s, reinterpret_cast<sockaddr *>(&any), sizeof any) < 0) {
+#else
     if (connect(s, reinterpret_cast<sockaddr *>(&to), sizeof to) < 0) {
-        std::string why = std::strerror(errno);
-        ::close(s);
+#endif
+        std::string why = net::last_error();
+        net::close(s);
         throw IoError(why);
     }
+    peer_ = std::make_unique<sockaddr_in>(to);
     addr_ = addr;
     sock_ = s;
     alive_ = true;
@@ -207,7 +214,7 @@ void HpsdrRadio::close()
     if (thread_.joinable())
         thread_.join();
     send_stop();
-    ::close(sock_);
+    net::close(sock_);
     sock_ = -1;
     streaming = false;
 }
@@ -324,6 +331,16 @@ bool HpsdrRadio::tx_payload(uint8_t *out)
     return true;
 }
 
+void HpsdrRadio::send_raw(const uint8_t *data, size_t len)
+{
+#ifdef _WIN32
+    sendto(sock_, reinterpret_cast<const char *>(data), int(len), 0,
+           reinterpret_cast<const sockaddr *>(peer_.get()), sizeof *peer_);
+#else
+    send(sock_, data, len, 0);
+#endif
+}
+
 void HpsdrRadio::send_ep2()
 {
     uint8_t pkt[1032] = {0xef, 0xfe, 0x01, 0x02};
@@ -333,13 +350,13 @@ void HpsdrRadio::send_ep2()
         cc(pkt + off + 3);
         tx_payload(pkt + off + 8);
     }
-    send(sock_, pkt, sizeof pkt, 0);
+    send_raw(pkt, sizeof pkt);
 }
 
 void HpsdrRadio::send_stop()
 {
     const uint8_t msg[64] = {0xef, 0xfe, 0x04, 0x00};
-    send(sock_, msg, sizeof msg, 0);
+    send_raw(msg, sizeof msg);
 }
 
 void HpsdrRadio::start_stream()
@@ -348,7 +365,7 @@ void HpsdrRadio::start_stream()
     for (int i = 0; i < 5; ++i)            // prime every control register
         send_ep2();
     const uint8_t msg[64] = {0xef, 0xfe, 0x04, 0x01};
-    send(sock_, msg, sizeof msg, 0);
+    send_raw(msg, sizeof msg);
 }
 
 // ---- thread ------------------------------------------------------------------
@@ -374,15 +391,20 @@ void HpsdrRadio::run()
         if (int want = new_rate_.exchange(0)) {
             send_stop();
             sleep_s(0.05);
-            uint8_t junk[2048];
-            while (recv(sock_, junk, sizeof junk, MSG_DONTWAIT) >= 0) {
+            char junk[2048];
+            while (net::wait_readable(sock_, 0) > 0 && recv(sock_, junk, sizeof junk, 0) >= 0) {
             }
             rate = want;
             reset();
             start_stream();
         }
         uint8_t d[2048];
-        ssize_t n = recv_wait(sock_, d, sizeof d, 0.25);
+        sockaddr_in from = {};
+        const long n = recv_wait(sock_, d, sizeof d, 0.25, &from);
+#ifdef _WIN32
+        if (n >= 0 && (from.sin_addr.s_addr != peer_->sin_addr.s_addr || from.sin_port != peer_->sin_port))
+            continue;                      // not the radio's: see open()
+#endif
         if (n < 0 && errno != EAGAIN)
             sleep_s(0.1);
         const double now = monotonic();

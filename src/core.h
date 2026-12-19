@@ -90,7 +90,13 @@ std::string config_path();
 void set_config_dir(const std::string &dir);
 Json load_config();
 
+#ifdef __MINGW32__
+// plain `printf` there means the old Microsoft runtime's, which has no %zu;
+// the one this is built for (UCRT) takes what the others do
+std::string fmt(const char *format, ...) __attribute__((format(gnu_printf, 1, 2)));
+#else
 std::string fmt(const char *format, ...) __attribute__((format(printf, 1, 2)));
+#endif
 std::string trim(const std::string &s);
 std::string fmt_freq(int64_t hz);
 std::string fmt_step(int hz);

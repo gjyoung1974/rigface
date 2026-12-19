@@ -10,17 +10,41 @@
 #include <cstdlib>
 #include <cstring>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
+#include "net.h"
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#else
 #include <termios.h>
-#include <unistd.h>
+#endif
 
 namespace rigface::sim {
 
 namespace {
+
+/// Windows wakes sleepers on a 15.6 ms tick unless asked for better, and the
+/// streams here are paced in steps of 10.
+void fine_timer()
+{
+#ifdef _WIN32
+    static const MMRESULT asked = timeBeginPeriod(1);
+    (void)asked;
+#endif
+}
+
+/// Whether the process that started this one (`parent`, if not 0) has ended.
+bool parent_gone(int parent)
+{
+    if (!parent)
+        return false;
+#ifdef _WIN32
+    // a process id can be given out again, so the process is held on to
+    static const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, DWORD(parent));
+    return !process || WaitForSingleObject(process, 0) != WAIT_TIMEOUT;
+#else
+    return getppid() != parent;
+#endif
+}
 
 constexpr int RATES[] = {48000, 96000, 192000, 384000};
 constexpr double FS_DBM = -12.0;           // antenna level that hits ADC full scale at 0 dB gain
@@ -336,19 +360,21 @@ std::vector<uint8_t> pack24(const std::vector<cfloat> &x)
 
 int serve(int port, const std::string &host, bool verbose, int parent, const std::atomic<bool> *stop)
 {
-    const int sock = socket(AF_INET, SOCK_DGRAM, 0);
-    int one = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    fine_timer();
+    const int sock = net::udp_socket();
+#ifndef _WIN32                             // there it would let two simulators share the port
+    net::set_option(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
     sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(uint16_t(port));
     if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1
         || bind(sock, reinterpret_cast<sockaddr *>(&addr), sizeof addr) < 0) {
         std::fprintf(stderr, "rigface-sim: cannot listen on %s:%d: %s\n", host.c_str(), port,
-                     errno ? std::strerror(errno) : "bad address");
+                     net::last_error().c_str());
         return 1;
     }
-    fcntl(sock, F_SETFL, fcntl(sock, F_GETFL) | O_NONBLOCK);
+    net::set_nonblocking(sock);
 
     Band band;
     bool running = false;
@@ -372,14 +398,13 @@ int serve(int port, const std::string &host, bool verbose, int parent, const std
     for (;;) {
         double now = now_s();
         const double wait = running ? std::max(0.0, next_t - now) : stop ? 0.1 : 1.0;
-        pollfd pfd = {sock, POLLIN, 0};
-        if (poll(&pfd, 1, int(std::ceil(wait * 1000))) > 0) {
+        if (net::wait_readable(sock, int(std::ceil(wait * 1000))) > 0) {
             for (;;) {
                 uint8_t d[2048];
                 sockaddr_in from = {};
                 socklen_t flen = sizeof from;
-                const ssize_t len = recvfrom(sock, d, sizeof d, 0,
-                                             reinterpret_cast<sockaddr *>(&from), &flen);
+                const long len = long(recvfrom(sock, reinterpret_cast<char *>(d), sizeof d, 0,
+                                               reinterpret_cast<sockaddr *>(&from), &flen));
                 if (len < 0)
                     break;
                 if (len < 4 || d[0] != 0xef || d[1] != 0xfe)
@@ -389,8 +414,8 @@ int serve(int port, const std::string &host, bool verbose, int parent, const std
                     std::memcpy(reply + 3, mac, 6);
                     reply[9] = 73;
                     reply[10] = 6;
-                    sendto(sock, reply, sizeof reply, 0, reinterpret_cast<sockaddr *>(&from),
-                           flen);
+                    sendto(sock, reinterpret_cast<const char *>(reply), sizeof reply, 0,
+                           reinterpret_cast<sockaddr *>(&from), flen);
                 } else if (d[2] == 4) {
                     running = d[3] & 1;
                     client = from;
@@ -437,10 +462,10 @@ int serve(int port, const std::string &host, bool verbose, int parent, const std
             }
         }
         now = now_s();
-        if (parent && getppid() != parent)
+        if (parent_gone(parent))
             return 0;                      // the GUI that started us is gone
         if (stop && *stop) {
-            close(sock);
+            net::close(sock);
             return 0;
         }
         if (!running)
@@ -501,8 +526,8 @@ int serve(int port, const std::string &host, bool verbose, int parent, const std
                 cc_addr = (cc_addr + 1) % 4;
                 std::memcpy(frame + 8, raw.data() + size_t(p * 2 + f) * 504, 504);
             }
-            sendto(sock, pkt, sizeof pkt, 0, reinterpret_cast<sockaddr *>(&client),
-                   sizeof client);
+            sendto(sock, reinterpret_cast<const char *>(pkt), sizeof pkt, 0,
+                   reinterpret_cast<sockaddr *>(&client), sizeof client);
         }
         next_t += double(n) / band.rate;
         if (now - next_t > 0.25)
@@ -609,30 +634,152 @@ MenuNode *menu_find(std::vector<MenuNode> &menu, const std::string &path)
     }
 }
 
+/// The radio's end of the simulated QMX's CAT port: a pseudo-terminal, which
+/// a program opens as it would the real serial port. Windows has none of
+/// those; there it is a named pipe, which opens and reads like a COM port
+/// for what the panel does with one (see qmx_serial_win.cpp).
+class CatPort {
+public:
+    /// Make the port; false (with the reason printed) if that cannot be done.
+    bool open();
+    /// What a program opens to reach it.
+    const std::string &name() const { return name_; }
+    /// Bytes that arrive within `ms`: how many, or 0 if none did.
+    size_t read(char *buf, size_t len, int ms);
+    /// Nobody reading is no error: the reply is lost, as on a real port.
+    void write(const std::string &text);
+
+private:
+    std::string name_;
+#ifdef _WIN32
+    void listen();
+
+    HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    OVERLAPPED io_ = {};                   // the connection or the read under way
+    bool connected_ = false, reading_ = false;
+    char pending_[1024];
+#else
+    int master_ = -1;
+#endif
+};
+
+#ifdef _WIN32
+bool CatPort::open()
+{
+    name_ = "\\\\.\\pipe\\rigface-sim-qmx-" + std::to_string(GetCurrentProcessId());
+    pipe_ = CreateNamedPipeA(name_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0,
+                             nullptr);
+    io_.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (pipe_ == INVALID_HANDLE_VALUE || !io_.hEvent) {
+        std::fprintf(stderr, "rigface-sim: named pipe: error %lu\n", GetLastError());
+        return false;
+    }
+    listen();
+    return true;
+}
+
+/// Wait for a program to open the pipe (again: it survives reconnects).
+void CatPort::listen()
+{
+    connected_ = reading_ = false;
+    ResetEvent(io_.hEvent);
+    if (ConnectNamedPipe(pipe_, &io_) || GetLastError() == ERROR_PIPE_CONNECTED)
+        SetEvent(io_.hEvent);              // there already
+}
+
+size_t CatPort::read(char *buf, size_t len, int ms)
+{
+    if (connected_ && !reading_) {
+        ResetEvent(io_.hEvent);
+        if (!ReadFile(pipe_, pending_, sizeof pending_, nullptr, &io_)
+            && GetLastError() != ERROR_IO_PENDING) {
+            DisconnectNamedPipe(pipe_);    // the program closed it
+            listen();
+        } else {
+            reading_ = true;
+        }
+    }
+    if (WaitForSingleObject(io_.hEvent, DWORD(ms)) != WAIT_OBJECT_0)
+        return 0;
+    if (!connected_) {
+        connected_ = true;                 // the next call starts reading
+        return 0;
+    }
+    reading_ = false;
+    DWORD got = 0;
+    if (!GetOverlappedResult(pipe_, &io_, &got, FALSE)) {
+        DisconnectNamedPipe(pipe_);
+        listen();
+        return 0;
+    }
+    got = std::min(got, DWORD(len));
+    std::memcpy(buf, pending_, got);
+    return got;
+}
+
+void CatPort::write(const std::string &text)
+{
+    if (!connected_)
+        return;
+    OVERLAPPED io = {};
+    io.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    DWORD sent = 0;
+    if (!WriteFile(pipe_, text.data(), DWORD(text.size()), nullptr, &io)
+        && GetLastError() == ERROR_IO_PENDING)
+        GetOverlappedResult(pipe_, &io, &sent, TRUE);
+    CloseHandle(io.hEvent);
+}
+#else
+bool CatPort::open()
+{
+    master_ = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master_ < 0 || grantpt(master_) < 0 || unlockpt(master_) < 0) {
+        std::perror("rigface-sim: pseudo-terminal");
+        return false;
+    }
+    name_ = ptsname(master_);
+    // the slave stays open so the port survives reconnects
+    const int slave = ::open(name_.c_str(), O_RDWR | O_NOCTTY);
+    termios raw;
+    if (slave < 0 || tcgetattr(slave, &raw) < 0) {
+        std::perror("rigface-sim: pseudo-terminal");
+        return false;
+    }
+    cfmakeraw(&raw);
+    tcsetattr(slave, TCSAFLUSH, &raw);
+    fcntl(master_, F_SETFL, fcntl(master_, F_GETFL) | O_NONBLOCK);
+    return true;
+}
+
+size_t CatPort::read(char *buf, size_t len, int ms)
+{
+    pollfd pfd = {master_, POLLIN, 0};
+    if (poll(&pfd, 1, ms) <= 0)
+        return 0;
+    const ssize_t got = ::read(master_, buf, len);
+    return got > 0 ? size_t(got) : 0;
+}
+
+void CatPort::write(const std::string &text)
+{
+    if (::write(master_, text.data(), text.size()) < 0) {
+    }
+}
+#endif
+
 }  // namespace
 
 int serve_qmx(int iq_port, int parent)
 {
-    const int master = posix_openpt(O_RDWR | O_NOCTTY);
-    if (master < 0 || grantpt(master) < 0 || unlockpt(master) < 0) {
-        std::perror("rigface-sim: pseudo-terminal");
+    CatPort port;
+    if (!port.open())
         return 1;
-    }
-    const std::string name = ptsname(master);
-    // the slave stays open so the port survives reconnects
-    const int slave = open(name.c_str(), O_RDWR | O_NOCTTY);
-    termios raw;
-    if (slave < 0 || tcgetattr(slave, &raw) < 0) {
-        std::perror("rigface-sim: pseudo-terminal");
-        return 1;
-    }
-    cfmakeraw(&raw);
-    tcsetattr(slave, TCSAFLUSH, &raw);
-    fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
-    std::printf("%s\n", name.c_str());
+    std::printf("%s\n", port.name().c_str());
     std::fflush(stdout);
 
-    const int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    fine_timer();
+    const int sock = net::udp_socket();
     sockaddr_in dest = {};
     dest.sin_family = AF_INET;
     dest.sin_port = htons(uint16_t(iq_port));
@@ -651,13 +798,16 @@ int serve_qmx(int iq_port, int parent)
     double ky_next = 0.0;                  // when its next character is done
     std::vector<MenuNode> menu = qmx_menu();
     // SIGUSR1 keys and unkeys the radio as its own PTT or paddle would
+    // (the tests send these; there are no such signals on Windows)
     static volatile sig_atomic_t hw_key = 0;
-    std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
     sig_atomic_t hw_seen = 0;
     int64_t hum_n = 0;
     // SIGUSR2 switches split at the radio, as its own menu would
     static volatile sig_atomic_t hw_split = 0;
+#ifndef _WIN32
+    std::signal(SIGUSR1, [](int) { hw_key = !hw_key; });
     std::signal(SIGUSR2, [](int) { hw_split = 1; });
+#endif
     std::string buf;
     const size_t n = 480;                  // 10 ms per datagram
     double next_t = now_s();
@@ -804,25 +954,18 @@ int serve_qmx(int iq_port, int parent)
 
     for (;;) {
         const double wait = std::max(0.0, next_t - now_s());
-        pollfd pfd = {master, POLLIN, 0};
-        if (poll(&pfd, 1, int(std::ceil(wait * 1000))) > 0) {
-            char d[1024];
-            const ssize_t got = read(master, d, sizeof d);
-            if (got > 0)
-                buf.append(d, size_t(got));
+        char d[1024];
+        if (const size_t got = port.read(d, sizeof d, int(std::ceil(wait * 1000)))) {
+            buf.append(d, got);
             size_t end;
             while ((end = buf.find(';')) != std::string::npos) {
                 std::string reply = cat(strip(buf.substr(0, end)));
                 buf.erase(0, end + 1);
-                if (!reply.empty()) {
-                    reply += ';';
-                    if (write(master, reply.data(), reply.size()) < 0) {
-                        // nobody is reading; the reply is lost, as on a real port
-                    }
-                }
+                if (!reply.empty())
+                    port.write(reply + ';');
             }
         }
-        if (parent && getppid() != parent)
+        if (parent_gone(parent))
             return 0;
         const double now = now_s();
         if (now < next_t)
@@ -861,7 +1004,7 @@ int serve_qmx(int iq_port, int parent)
             x[i] += cfloat(0.01f + hum, -0.006f + hum);
         }
         if (st["Q9"])                      // no I/Q until IQ mode is switched on
-            sendto(sock, x.data(), x.size() * sizeof(cfloat), 0,
+            sendto(sock, reinterpret_cast<const char *>(x.data()), int(x.size() * sizeof(cfloat)), 0,
                    reinterpret_cast<sockaddr *>(&dest), sizeof dest);
         next_t += double(n) / band.rate;
         if (now - next_t > 0.25)

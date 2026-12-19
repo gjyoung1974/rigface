@@ -1,6 +1,6 @@
 # Rigface
 
-A Linux and macOS desktop GTK4 GUI for SDR transceivers: big frequency readout,  
+A Linux, macOS and (new, see [Windows](#windows)) Windows desktop GTK4 GUI for SDR transceivers: big frequency readout,  
 S-meter, spectrum scope with waterfall, band/mode/filter keys.
 
 ![Rigface receiving an SSB signal on 40m](docs/screenshot.png)
@@ -529,8 +529,8 @@ What differs from Linux:
 The simulator, the unit tests and the smoke test pass on macOS (Apple
 silicon, GTK 4.24, GStreamer 1.28), and so do the hardware tests on a real
 QMX (firmware 1_04_009, 20–10 m): receive, transmit, CW, split and the
-configuration menu. An Intel Mac is built and started by CI but has not been
-tried on a radio. If a QMX or its sound card is not found, set the serial
+configuration menu. There is no build for Intel Macs at the moment (it is
+switched off in CI; `gmake dmg` on one makes it). If a QMX or its sound card is not found, set the serial
 port and the I/Q source and transmit sink by hand in
 **RADIO → QMX settings…**.
 
@@ -564,6 +564,65 @@ port; the stages are listed at the top of `tests/hw_qmx.cpp`.
 `python3 tests/hw_hpsdr.py [address]` does the same for a Radioberry or other
 HPSDR radio (Linux or macOS; the address defaults to 127.0.0.1), and
 transmits too.
+
+## Windows
+
+**New and not yet tried on a real Windows PC or with a radio.** The Windows
+build is cross-compiled on Linux and has so far only been run there, under
+Wine: the unit tests pass, and `rigface --demo` and `rigface --demo qmx` show
+the simulated bands. What Wine cannot show is how it behaves with real COM
+ports, real sound devices and their latency. Reports are welcome.
+
+Run `rigface-<version>-windows-x64-setup.exe` (see [Downloads](#downloads)),
+which installs it for all users of the PC and puts Rigface in the Start
+menu; remove it again under Settings → Apps. Or unpack
+`rigface-<version>-windows-x64.zip` anywhere and run `rigface.exe` in the
+`rigface` folder. It needs Windows 10 (version 1903 or later) or 11, 64-bit,
+and nothing else installed: GTK and GStreamer come with it. Neither is
+signed, so SmartScreen asks before the first start (More info → Run anyway). The first
+time it listens for a radio, Windows Firewall asks whether to allow it; an
+HPSDR radio on the network is only found if you do.
+
+What differs from Linux:
+
+- Sound goes through WASAPI (`wasapi2sink` / `wasapi2src`). **RADIO → Audio
+  devices…** lists the devices and stores the chosen one by its Windows ID.
+- A QMX is found on USB by its COM port (Windows 10 and 11 have the driver),
+  and its sound card by name. To name the port yourself: `--radio qmx:COM5`.
+  With two QMXs plugged in, choose each one's audio devices in
+  **RADIO → QMX settings…**: the names do not say which radio a card is on.
+- For the QMX's I/Q, its recording device has to be **2 channels, 48000 Hz**
+  with enhancements off (Sound settings → the QMX input → Advanced), and
+  Privacy & security → Microphone has to let desktop apps use it. If Windows
+  makes the QMX the default output, receive audio is played into the radio:
+  choose the speakers in RADIO → Audio devices… or in Sound settings.
+- A CW key adapter is a COM port too, chosen where the QMX's port is.
+- No **Devices for other programs** (those are made with PipeWire): for
+  WSJT-X, install a virtual audio cable and choose it as Rigface's output,
+  or use the QMX's own DIGI mode.
+- The settings are in `%APPDATA%\rigface\config.json`.
+- Started from a console, `rigface --help` and errors are printed there.
+
+### Building for Windows
+
+On Linux (Debian 13 or Ubuntu), with the UCRT cross compiler; the Windows
+builds of GTK and GStreamer are MSYS2's, which `make windows` downloads once
+(about 800 MB unpacked, into `~/.cache/rigface/win-sysroot`, or `WIN_SYSROOT`):
+
+    sudo apt install g++-mingw-w64-ucrt64 zstd zip
+    make windows         # build/windows/rigface.exe and rigface-sim.exe
+    make windows-test    # the unit tests, as Windows programs under Wine
+    make winzip          # build/windows/rigface-<version>-windows-x64.zip
+    make wininstaller    # ...-windows-x64-setup.exe (sudo apt install nsis)
+
+On Windows itself, in an [MSYS2](https://www.msys2.org) UCRT64 shell, the
+usual targets work (`make`, `make test`, `make winzip`, `make wininstaller`); the packages to
+install are listed at the top of the `Makefile`.
+
+`make winzip` copies the DLLs and GStreamer plugins the program uses next to
+it (`packaging/build-winzip.sh`), with their licences in `share/licenses`.
+With ImageMagick installed the program gets its icon. The installer is
+made by NSIS from `packaging/windows/rigface.nsi`.
 
 ## iPad
 
@@ -644,8 +703,11 @@ tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
   OS 64-bit) and 13, and Ubuntu 24.04, 26.04 and 26.10, on amd64 and arm64;
   and Debian 13 on riscv64. Install the one for your release with
   `sudo apt install ./rigface_*.deb`.
-- `rigface-<version>-macos-<arch>.dmg` for Macs with Apple silicon (arm64)
-  and Intel (x86_64), macOS 15 or newer: see [macOS](#macos).
+- `rigface-<version>-macos-arm64.dmg` for Macs with Apple silicon, macOS 15
+  or newer: see [macOS](#macos). Intel Macs: build from source for now.
+- `rigface-<version>-windows-x64-setup.exe`, an installer for 64-bit
+  Windows 10 and 11, and `rigface-<version>-windows-x64.zip`, the same
+  without installing: see [Windows](#windows).
 - `rigface-<version>-<arch>.AppImage` for x86_64, aarch64 and riscv64, which
   carries its own GTK and GStreamer and runs on Debian bookworm, Ubuntu 24.04
   or anything newer: `chmod +x rigface-*.AppImage && ./rigface-*.AppImage`.

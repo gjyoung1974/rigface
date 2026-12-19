@@ -1,4 +1,5 @@
-// Speaker and microphone through GStreamer (PipeWire / PulseAudio / ALSA; Core Audio on macOS).
+// Speaker and microphone through GStreamer (PipeWire / PulseAudio / ALSA; Core Audio on
+// macOS; WASAPI on Windows).
 #pragma once
 
 #include <functional>
