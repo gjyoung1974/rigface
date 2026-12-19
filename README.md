@@ -529,8 +529,8 @@ What differs from Linux:
 The simulator, the unit tests and the smoke test pass on macOS (Apple
 silicon, GTK 4.24, GStreamer 1.28), and so do the hardware tests on a real
 QMX (firmware 1_04_009, 20–10 m): receive, transmit, CW, split and the
-configuration menu. An Intel Mac is built and started by CI but has not been
-tried on a radio. If a QMX or its sound card is not found, set the serial
+configuration menu. There is no build for Intel Macs at the moment (it is
+switched off in CI; `gmake dmg` on one makes it). If a QMX or its sound card is not found, set the serial
 port and the I/Q source and transmit sink by hand in
 **RADIO → QMX settings…**.
 
@@ -703,8 +703,8 @@ tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
   OS 64-bit) and 13, and Ubuntu 24.04, 26.04 and 26.10, on amd64 and arm64;
   and Debian 13 on riscv64. Install the one for your release with
   `sudo apt install ./rigface_*.deb`.
-- `rigface-<version>-macos-<arch>.dmg` for Macs with Apple silicon (arm64)
-  and Intel (x86_64), macOS 15 or newer: see [macOS](#macos).
+- `rigface-<version>-macos-arm64.dmg` for Macs with Apple silicon, macOS 15
+  or newer: see [macOS](#macos). Intel Macs: build from source for now.
 - `rigface-<version>-windows-x64-setup.exe`, an installer for 64-bit
   Windows 10 and 11, and `rigface-<version>-windows-x64.zip`, the same
   without installing: see [Windows](#windows).
