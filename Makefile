@@ -15,14 +15,32 @@
 #   make appimage   rigface-<version>-<arch>.AppImage (see packaging/build-appimage.sh)
 #   make app        build/Rigface.app, self-contained (macOS; see packaging/build-macapp.sh)
 #   make dmg        that, in build/rigface-<version>-macos-<arch>.dmg
+#   make windows    build/windows/rigface.exe, cross-compiled here for 64-bit Windows
+#   make winzip     that with its DLLs, in build/rigface-<version>-windows-x64.zip
+#                   (see "Windows" below and packaging/build-winzip.sh)
 #   make clean
 #
 # Packages needed for the front panel (Debian / Ubuntu / Raspberry Pi OS):
 #   sudo apt install g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
 # and on macOS (Xcode command line tools, Homebrew; the last two are for make app):
 #   brew install make pkg-config gtk4 gstreamer glib-networking librsvg
+#
+# Windows. Either on Windows itself, in an MSYS2 UCRT64 shell, where the
+# targets above work as they are (winzip in place of deb):
+#   pacman -S make zip mingw-w64-ucrt-x86_64-{gcc,pkgconf,gtk4,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad,glib-networking,librsvg,adwaita-icon-theme}
+# or from Linux, with a cross compiler and MSYS2's builds of the libraries,
+# which packaging/fetch-win-sysroot.py downloads (into WIN_SYSROOT):
+#   sudo apt install g++-mingw-w64-ucrt64 zstd zip
+#   make windows        (or any other target with CROSS=x86_64-w64-mingw32ucrt-)
+# With Wine installed, `make windows-test` runs the unit tests on the result.
 
-CXX      ?= g++
+# CROSS: the prefix of a cross compiler's programs, e.g. x86_64-w64-mingw32ucrt-
+CROSS    ?=
+ifneq ($(CROSS),)
+  CXX    := $(CROSS)g++
+else
+  CXX    ?= g++
+endif
 CXXFLAGS ?= -O2 -g
 WARN     := -Wall -Wextra
 STD      := -std=c++20
@@ -31,31 +49,70 @@ PKGS     := gtk4 gstreamer-1.0
 PREFIX   ?= /usr/local
 DESTDIR  ?=
 
-# Finding a QMX on USB is the one part written per system.
-ifeq ($(shell uname -s),Darwin)
-  OS_SKIP := src/qmx_usb_linux.cpp
+# The system the programs are for: the compiler says, so that a cross
+# compiler's answer is its target's.
+MACHINE := $(shell $(CXX) -dumpmachine 2>/dev/null)
+ifneq ($(findstring mingw,$(MACHINE)),)
+  OS := windows
+else ifneq ($(findstring darwin,$(MACHINE)),)
+  OS := mac
+else
+  OS := linux
+endif
+
+# Finding a QMX on USB and opening its serial port are the parts written per
+# system. (The *_win.cpp files are empty anywhere else, for the iPad app's
+# project, which takes every file in src/.)
+WIN_ONLY := $(wildcard src/*_win.cpp)
+PKG_CONFIG := pkg-config
+EXE :=
+RUN :=
+ifeq ($(OS),mac)
+  OS_SKIP := src/qmx_usb_linux.cpp $(WIN_ONLY)
   # the header room is for packaging/macbundle.py, which rewrites the library paths
   OS_LIBS := -framework IOKit -framework CoreAudio -framework CoreFoundation -Wl,-headerpad_max_install_names
+else ifeq ($(OS),windows)
+  OS_SKIP := src/qmx_usb_linux.cpp src/qmx_usb_mac.cpp src/qmx_serial.cpp
+  EXE     := .exe
+  # M_PI and its like are not ISO C++, and MinGW's <cmath> keeps to that
+  CPPFLAGS += -D_USE_MATH_DEFINES
+  SYS_LIBS := -lws2_32 -lwinmm
+  # the compiler's own libraries inside the programs: the DLLs shipped
+  # alongside are MSYS2's, built with another version of it
+  LDFLAGS += -static-libgcc -static-libstdc++
+  # -mwindows: no console window behind the panel (main.cpp finds the
+  # console again when it was started from one)
+  OS_LIBS := $(SYS_LIBS) -lsetupapi -lcfgmgr32 -mwindows
+  ifneq ($(CROSS),)
+    WIN_SYSROOT ?= $(HOME)/.cache/rigface/win-sysroot
+    PKG_CONFIG := env PKG_CONFIG_SYSROOT_DIR=$(WIN_SYSROOT) \
+        PKG_CONFIG_LIBDIR=$(WIN_SYSROOT)/ucrt64/lib/pkgconfig:$(WIN_SYSROOT)/ucrt64/share/pkgconfig pkg-config
+    # the tests are Windows programs too; the DLLs are found through WINEPATH
+    RUN := env WINEDEBUG=-all WINEPATH=$(WIN_SYSROOT)/ucrt64/bin wine
+  endif
 else
-  OS_SKIP := src/qmx_usb_mac.cpp
+  OS_SKIP := src/qmx_usb_mac.cpp $(WIN_ONLY)
   OS_LIBS :=
 endif
+SYS_LIBS ?=
 
 SIM_SRC := src/sim_main.cpp src/sim.cpp
 GUI_SRC := $(filter-out $(SIM_SRC) $(OS_SKIP),$(wildcard src/*.cpp))
 SIM_OBJ := $(SIM_SRC:src/%.cpp=$(BUILD)/%.o)
 GUI_OBJ := $(GUI_SRC:src/%.cpp=$(BUILD)/%.o)
+RIGFACE := $(BUILD)/rigface$(EXE)
+SIM     := $(BUILD)/rigface-sim$(EXE)
 
 # Only the front panel needs GTK and GStreamer: the simulator builds without
 # them, so their absence is an error only when the front panel is asked for.
-ifneq ($(filter gui check hwtest install deb appimage app dmg $(BUILD)/rigface $(BUILD)/smoke_gui $(BUILD)/hw_qmx,$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
-  MISSING := $(strip $(foreach p,$(PKGS),$(if $(shell pkg-config --exists $(p) && echo ok),,$(p))))
+ifneq ($(filter gui check hwtest install deb appimage app dmg winzip $(RIGFACE) $(BUILD)/smoke_gui$(EXE) $(BUILD)/hw_qmx$(EXE),$(MAKECMDGOALS))$(if $(MAKECMDGOALS),,$(wildcard src/app.cpp)),)
+  MISSING := $(strip $(foreach p,$(PKGS),$(if $(shell $(PKG_CONFIG) --exists $(p) && echo ok),,$(p))))
   ifneq ($(MISSING),)
     $(error Missing development packages for: $(MISSING). See the top of this Makefile)
   endif
 endif
-PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS) 2>/dev/null)
-PKG_LIBS   := $(shell pkg-config --libs $(PKGS) 2>/dev/null)
+PKG_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(PKGS) 2>/dev/null)
+PKG_LIBS   := $(shell $(PKG_CONFIG) --libs $(PKGS) 2>/dev/null)
 
 # The front panel is only part of the default build once its sources exist.
 ifneq ($(wildcard src/app.cpp),)
@@ -65,13 +122,30 @@ all: sim
 	@echo "Built the simulator only: src/app.cpp does not exist yet, so there is no front panel to build."
 endif
 
-sim: $(BUILD)/rigface-sim
-gui: $(BUILD)/rigface $(BUILD)/rigface-sim      # --demo runs the simulator
+sim: $(SIM)
+gui: $(RIGFACE) $(SIM)                          # --demo runs the simulator
 
-$(BUILD)/rigface-sim: $(SIM_OBJ)
-	$(CXX) $(LDFLAGS) -o $@ $^ -pthread
+$(SIM): $(SIM_OBJ)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(SYS_LIBS) -pthread
 
-$(BUILD)/rigface: $(GUI_OBJ)
+# Windows: the icon and the manifest go into the program itself.
+ifeq ($(OS),windows)
+RES_OBJ := $(BUILD)/resources.o
+
+# drawn from the SVG when there is something to draw it with (ImageMagick)
+$(BUILD)/rigface.ico: packaging/rigface.svg | $(BUILD)
+	@im=$$(command -v magick || command -v convert) && $$im -version 2>/dev/null | grep -q ImageMagick && \
+	  $$im -background none $< -define icon:auto-resize=256,64,48,32,16 $@ 2>/dev/null \
+	  || { echo "no ImageMagick: rigface.exe gets the default icon" >&2; cp /dev/null $@; }
+
+$(RES_OBJ): packaging/windows/rigface.rc packaging/windows/rigface.exe.manifest $(BUILD)/rigface.ico
+	$(CROSS)windres $$(test -s $(BUILD)/rigface.ico && echo -DRIGFACE_ICON) \
+	    -I$(BUILD) -Ipackaging/windows -O coff -o $@ $<
+else
+RES_OBJ :=
+endif
+
+$(RIGFACE): $(GUI_OBJ) $(RES_OBJ)
 	@if [ ! -f src/app.cpp ]; then \
 	  echo "error: src/app.cpp is missing (app.h declares run_app but nothing defines it, and there is no main)"; \
 	  exit 1; fi
@@ -90,31 +164,31 @@ $(BUILD)/%.o: src/%.cpp | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) -pthread -MMD -MP -c -o $@ $<
 
 # The smoke test is the front panel with its own main().
-$(BUILD)/smoke_gui: $(BUILD)/smoke_gui.o $(filter-out $(BUILD)/main.o,$(GUI_OBJ)) $(BUILD)/rigface-sim
+$(BUILD)/smoke_gui$(EXE): $(BUILD)/smoke_gui.o $(filter-out $(BUILD)/main.o,$(GUI_OBJ)) $(SIM)
 	$(CXX) $(LDFLAGS) -o $@ $(filter %.o,$^) $(PKG_LIBS) $(OS_LIBS) -pthread -lm
 
 $(BUILD)/smoke_gui.o: tests/smoke_gui.cpp | $(BUILD) $(BUILD)/style_css.h
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) -pthread -MMD -MP -c -o $@ $<
 
 # The rigctld protocol alone: no GTK, GStreamer or display.
-$(BUILD)/test_rigctl: tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rigctl.h src/radio.h | $(BUILD)
-	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp
+$(BUILD)/test_rigctl$(EXE): tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rigctl.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp
 
 # The noise blanker, noise reduction and transmit DSP alone, likewise.
-$(BUILD)/test_dsp: tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/radio.h | $(BUILD)
-	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_dsp.cpp src/dsp.cpp src/radio.cpp -lm
+$(BUILD)/test_dsp$(EXE): tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_dsp.cpp src/dsp.cpp src/radio.cpp -lm
 
 # The CW keyer's timing alone.
-$(BUILD)/test_keyer: tests/test_keyer.cpp src/keyer.cpp src/radio.cpp src/keyer.h src/radio.h | $(BUILD)
-	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_keyer.cpp src/keyer.cpp src/radio.cpp -pthread
+$(BUILD)/test_keyer$(EXE): tests/test_keyer.cpp src/keyer.cpp src/radio.cpp src/keyer.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_keyer.cpp src/keyer.cpp src/radio.cpp $(SYS_LIBS) -pthread
 
 # QMX CAT replies, CW text and menu discovery alone.
-$(BUILD)/test_qmx: tests/test_qmx.cpp src/qmx_cat.cpp src/qmx_cat.h | $(BUILD)
-	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_qmx.cpp src/qmx_cat.cpp
+$(BUILD)/test_qmx$(EXE): tests/test_qmx.cpp src/qmx_cat.cpp src/qmx_cat.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_qmx.cpp src/qmx_cat.cpp
 
 # DX cluster and POTA spot parsing alone.
-$(BUILD)/test_spots: tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp src/spots.h src/json.h src/radio.h | $(BUILD)
-	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -Isrc -o $@ tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp
+$(BUILD)/test_spots$(EXE): tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp src/spots.h src/json.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_spots.cpp src/spots.cpp src/json.cpp src/radio.cpp
 
 # The operating logic (core.cpp) is shared with the iPad app, so it must not
 # need GTK or GStreamer: compiled here with neither on the include path.
@@ -122,15 +196,16 @@ $(BUILD)/core_portable.stamp: src/core.cpp $(wildcard src/*.h) | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CPPFLAGS) -Isrc -fsyntax-only src/core.cpp
 	@touch $@
 
-test: $(BUILD)/core_portable.stamp $(BUILD)/test_rigctl $(BUILD)/test_dsp $(BUILD)/test_keyer $(BUILD)/test_qmx $(BUILD)/test_spots
-	$(BUILD)/test_rigctl
-	$(BUILD)/test_dsp
-	$(BUILD)/test_keyer
-	$(BUILD)/test_qmx
-	$(BUILD)/test_spots
+TESTS := $(patsubst %,$(BUILD)/test_%$(EXE),rigctl dsp keyer qmx spots)
+test: $(BUILD)/core_portable.stamp $(TESTS)
+	$(RUN) $(BUILD)/test_rigctl$(EXE)
+	$(RUN) $(BUILD)/test_dsp$(EXE)
+	$(RUN) $(BUILD)/test_keyer$(EXE)
+	$(RUN) $(BUILD)/test_qmx$(EXE)
+	$(RUN) $(BUILD)/test_spots$(EXE)
 
-check: test $(BUILD)/smoke_gui
-	$(BUILD)/smoke_gui
+check: test $(BUILD)/smoke_gui$(EXE)
+	$(RUN) $(BUILD)/smoke_gui$(EXE)
 
 # ---- security testing --------------------------------------------------------
 # Memory errors and undefined behaviour stop the program where they happen.
@@ -186,10 +261,10 @@ $(BUILD)/fuzz:
 # A real QMX on a dummy load: built here, run by hand (it transmits). The
 # front panel's own hardware test is tests/hw_gui.py, and tests/hw_hpsdr.py
 # for a Radioberry or other HPSDR radio.
-hwtest: $(BUILD)/hw_qmx
+hwtest: $(BUILD)/hw_qmx$(EXE)
 	@echo "Built $<. It TRANSMITS: dummy load on, then run it; stages are listed in tests/hw_qmx.cpp"
 
-$(BUILD)/hw_qmx: tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_serial.o $(BUILD)/qmx_cat.o $(filter $(BUILD)/qmx_usb_%.o,$(GUI_OBJ)) $(BUILD)/audio.o $(BUILD)/radio.o $(BUILD)/dsp.o
+$(BUILD)/hw_qmx$(EXE): tests/hw_qmx.cpp $(BUILD)/qmx.o $(BUILD)/qmx_cat.o $(filter $(BUILD)/qmx_serial%.o $(BUILD)/qmx_usb_%.o,$(GUI_OBJ)) $(BUILD)/audio.o $(BUILD)/radio.o $(BUILD)/dsp.o
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) $(LDFLAGS) -o $@ $^ $(PKG_LIBS) $(OS_LIBS) -pthread -lm
 
 # --demo finds rigface-sim next to rigface, so both go in the same directory.
@@ -220,6 +295,34 @@ app: gui
 dmg: gui
 	packaging/build-macapp.sh --dmg
 
+# For Windows from here: the same Makefile again with the cross compiler, in
+# its own build directory. WIN_CROSS names another compiler.
+WIN_CROSS ?= x86_64-w64-mingw32ucrt-
+WIN_MAKE   = $(MAKE) CROSS=$(WIN_CROSS) BUILD=$(BUILD)/windows
+
+# Debian 13's g++-mingw-w64-ucrt64 has its libraries without their symbol
+# tables, and nothing links against them like that; said here, since the
+# linker's own message does not say how little it takes.
+windows:
+	@lib=$$($(WIN_CROSS)g++ -print-file-name=libstdc++.a) || { \
+	  echo "No $(WIN_CROSS)g++: see \"Windows\" at the top of this Makefile"; exit 1; }; \
+	$(WIN_CROSS)nm -s "$$lib" 2>/dev/null | grep -q 'Archive index' || { \
+	  echo "$$lib has no symbol table (a fault in the distribution's package). Once:"; \
+	  echo "  sudo $(WIN_CROSS)ranlib $$(dirname "$$lib")/*.a"; exit 1; }
+	packaging/fetch-win-sysroot.py $(WIN_SYSROOT) >/dev/null
+	$(WIN_MAKE) gui
+
+windows-test:
+	$(WIN_MAKE) test
+
+ifeq ($(OS),windows)
+winzip: gui
+	BUILD=$(BUILD) WIN_SYSROOT=$(WIN_SYSROOT) OBJDUMP=$(CROSS)objdump packaging/build-winzip.sh
+else
+winzip: windows
+	$(WIN_MAKE) winzip
+endif
+
 # The iPad and Android apps (ios/, android/), built by Xcode and Gradle.
 ipa:
 	packaging/build-ipa.sh
@@ -233,5 +336,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg ipa apk clean
+.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg windows windows-test winzip ipa apk clean
 -include $(wildcard $(BUILD)/*.d)

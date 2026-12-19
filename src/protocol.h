@@ -4,12 +4,15 @@
 // that is needed to drive it over the network or on the Pi itself.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "dsp.h"
 #include "radio.h"
+
+struct sockaddr_in;
 
 namespace rigface {
 
@@ -71,6 +74,7 @@ private:
     void run();
     void cc(uint8_t *out);
     bool tx_payload(uint8_t *out);
+    void send_raw(const uint8_t *data, size_t len);
     void send_ep2();
     void send_stop();
     void start_stream();
@@ -79,6 +83,7 @@ private:
     dsp::Transmitter txdsp_;
     std::string addr_;
     int sock_ = -1;
+    std::unique_ptr<sockaddr_in> peer_;    // the radio's address
     std::thread thread_;
     std::atomic<bool> alive_{false};
     std::atomic<int> new_rate_{0};

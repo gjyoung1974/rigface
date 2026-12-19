@@ -8,10 +8,54 @@
 #include <cstring>
 #include <utility>
 
+#ifndef _WIN32
 #include <sys/select.h>
 #include <unistd.h>
+#endif
 
 namespace rigface {
+
+#ifndef _WIN32
+// A descriptor's own calls, wherever a port is one (qmx_serial_win.cpp otherwise).
+namespace qmx {
+
+size_t serial_read(int fd, char *buf, size_t len, double timeout)
+{
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(fd, &rd);
+    timeval tv;
+    tv.tv_sec = long(timeout);
+    tv.tv_usec = long((timeout - double(tv.tv_sec)) * 1e6);
+    const int r = select(fd + 1, &rd, nullptr, nullptr, &tv);
+    if (r < 0 && errno != EINTR)
+        throw IoError(std::strerror(errno));
+    if (r <= 0)
+        return 0;
+    const ssize_t n = ::read(fd, buf, len);
+    if (n == 0)
+        throw IoError("serial port closed");
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EINTR)
+            return 0;
+        throw IoError(std::strerror(errno));
+    }
+    return size_t(n);
+}
+
+void serial_write(int fd, const char *data, size_t len)
+{
+    if (::write(fd, data, len) < 0)
+        throw IoError(std::strerror(errno));
+}
+
+void serial_close(int fd)
+{
+    ::close(fd);
+}
+
+}  // namespace qmx
+#endif
 
 namespace {
 
@@ -189,8 +233,7 @@ void QmxRadio::write(const std::string &text)
     // CAT is terminated by ';' only: a carriage return would drop the
     // port into the QMX's terminal mode.
     std::lock_guard<std::mutex> g(write_lock_);
-    if (::write(fd_, text.data(), text.size()) < 0)
-        throw IoError(std::strerror(errno));
+    qmx::serial_write(fd_, text.data(), text.size());
 }
 
 /// The next ';'-terminated reply, waiting until `deadline` for it.
@@ -206,27 +249,8 @@ bool QmxRadio::token(double deadline, std::string &tok)
         const double left = deadline - monotonic();
         if (left <= 0)
             return false;
-        fd_set rd;
-        FD_ZERO(&rd);
-        FD_SET(fd_, &rd);
-        timeval tv;
-        tv.tv_sec = long(left);
-        tv.tv_usec = long((left - double(tv.tv_sec)) * 1e6);
-        int r = select(fd_ + 1, &rd, nullptr, nullptr, &tv);
-        if (r < 0 && errno != EINTR)
-            throw IoError(std::strerror(errno));
-        if (r > 0) {
-            char d[512];
-            ssize_t n = ::read(fd_, d, sizeof d);
-            if (n == 0)
-                throw IoError("serial port closed");
-            if (n < 0) {
-                if (errno == EAGAIN || errno == EINTR)
-                    continue;
-                throw IoError(std::strerror(errno));
-            }
-            buf_.append(d, size_t(n));
-        }
+        char d[512];
+        buf_.append(d, qmx::serial_read(fd_, d, sizeof d, left));
     }
 }
 
@@ -418,8 +442,12 @@ bool QmxRadio::cw_key(bool down)           // the key's thread
     // not over a transmission of the panel's own (TRANSMIT, TUNE)
     if (down && (fd_ < 0 || !streaming || tx_state != TX_NONE))
         return false;
-    if (fd_ >= 0 && ::write(fd_, down ? "KD1;" : "KD0;", 4) < 0) {
-        // the radio thread finds out about a dead port for itself
+    if (fd_ >= 0) {
+        try {
+            qmx::serial_write(fd_, down ? "KD1;" : "KD0;", 4);
+        } catch (const IoError &) {
+            // the radio thread finds out about a dead port for itself
+        }
     }
     key_down_ = down;
     if (down)
@@ -438,8 +466,7 @@ void QmxRadio::key_hang(double now)
     if (key_down_)                         // keyed again meanwhile
         return;
     key_rx_ = false;
-    if (::write(fd_, "RX;", 3) < 0)
-        throw IoError(std::strerror(errno));
+    qmx::serial_write(fd_, "RX;", 3);
 }
 
 // ---- CW text (KY) ----------------------------------------------------------------
@@ -596,7 +623,7 @@ void QmxRadio::run()
         {
             std::lock_guard<std::mutex> g(write_lock_);
             if (fd_ >= 0)
-                ::close(fd_);
+                qmx::serial_close(fd_);
             fd_ = -1;
             key_down_ = key_rx_ = false;
         }

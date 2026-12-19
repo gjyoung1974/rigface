@@ -1,0 +1,6 @@
+// What is compiled into rigface.exe besides the program: its icon (when the
+// build could draw one from packaging/rigface.svg) and its manifest.
+#ifdef RIGFACE_ICON
+1 ICON "rigface.ico"
+#endif
+1 24 "rigface.exe.manifest"             // 24: RT_MANIFEST

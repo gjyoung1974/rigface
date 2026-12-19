@@ -48,7 +48,11 @@ int64_t parse_iso(const std::string &t)
         return 0;
     tm.tm_year -= 1900;
     tm.tm_mon -= 1;
+#ifdef _WIN32
+    return int64_t(_mkgmtime(&tm));
+#else
     return int64_t(timegm(&tm));
+#endif
 }
 
 /// A number given as a string or as a number.
