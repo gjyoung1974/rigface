@@ -573,10 +573,13 @@ Wine: the unit tests pass, and `rigface --demo` and `rigface --demo qmx` show
 the simulated bands. What Wine cannot show is how it behaves with real COM
 ports, real sound devices and their latency. Reports are welcome.
 
-Unpack `rigface-<version>-windows-x64.zip` anywhere and run `rigface.exe` in
-the `rigface` folder; it needs Windows 10 (version 1903 or later) or 11, 64-bit, and nothing
-installed: GTK and GStreamer are in the folder. It is not signed, so
-SmartScreen asks before the first start (More info → Run anyway). The first
+Run `rigface-<version>-windows-x64-setup.exe` (see [Downloads](#downloads)),
+which installs it for all users of the PC and puts Rigface in the Start
+menu; remove it again under Settings → Apps. Or unpack
+`rigface-<version>-windows-x64.zip` anywhere and run `rigface.exe` in the
+`rigface` folder. It needs Windows 10 (version 1903 or later) or 11, 64-bit,
+and nothing else installed: GTK and GStreamer come with it. Neither is
+signed, so SmartScreen asks before the first start (More info → Run anyway). The first
 time it listens for a radio, Windows Firewall asks whether to allow it; an
 HPSDR radio on the network is only found if you do.
 
@@ -610,14 +613,16 @@ builds of GTK and GStreamer are MSYS2's, which `make windows` downloads once
     make windows         # build/windows/rigface.exe and rigface-sim.exe
     make windows-test    # the unit tests, as Windows programs under Wine
     make winzip          # build/windows/rigface-<version>-windows-x64.zip
+    make wininstaller    # ...-windows-x64-setup.exe (sudo apt install nsis)
 
 On Windows itself, in an [MSYS2](https://www.msys2.org) UCRT64 shell, the
-usual targets work (`make`, `make test`, `make winzip`); the packages to
+usual targets work (`make`, `make test`, `make winzip`, `make wininstaller`); the packages to
 install are listed at the top of the `Makefile`.
 
 `make winzip` copies the DLLs and GStreamer plugins the program uses next to
 it (`packaging/build-winzip.sh`), with their licences in `share/licenses`.
-With ImageMagick installed the program gets its icon.
+With ImageMagick installed the program gets its icon. The installer is
+made by NSIS from `packaging/windows/rigface.nsi`.
 
 ## iPad
 
@@ -700,9 +705,9 @@ tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
   `sudo apt install ./rigface_*.deb`.
 - `rigface-<version>-macos-<arch>.dmg` for Macs with Apple silicon (arm64)
   and Intel (x86_64), macOS 15 or newer: see [macOS](#macos).
-- `rigface-<version>-windows-x64.zip` for 64-bit Windows 10 and 11: see
-  [Windows](#windows). For now only attached to the CI run (the
-  `rigface-windows-x64` artifact), not to releases.
+- `rigface-<version>-windows-x64-setup.exe`, an installer for 64-bit
+  Windows 10 and 11, and `rigface-<version>-windows-x64.zip`, the same
+  without installing: see [Windows](#windows).
 - `rigface-<version>-<arch>.AppImage` for x86_64, aarch64 and riscv64, which
   carries its own GTK and GStreamer and runs on Debian bookworm, Ubuntu 24.04
   or anything newer: `chmod +x rigface-*.AppImage && ./rigface-*.AppImage`.
