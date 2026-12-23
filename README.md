@@ -565,9 +565,9 @@ port; the stages are listed at the top of `tests/hw_qmx.cpp`.
 HPSDR radio (Linux or macOS; the address defaults to 127.0.0.1), and
 transmits too.
 
-## Windows
+## Windows ** The Windows build is highly experimental **
 
-**New and not yet tried on a real Windows PC or with a radio.** The Windows
+**New and not yet well tested on a real Windows PC and on the air** The Windows
 build is cross-compiled on Linux and has so far only been run there, under
 Wine: the unit tests pass, and `rigface --demo` and `rigface --demo qmx` show
 the simulated bands. What Wine cannot show is how it behaves with real COM
