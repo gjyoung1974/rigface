@@ -81,7 +81,7 @@ scale trough {
   border-radius: 4px;
   min-height: 6px;
 }
-scale highlight { background: #2f7fd8; border-radius: 4px; }
+scale highlight { background: #2f7fd8; border: none; margin: 0; border-radius: 4px; }
 scale slider {
   background: linear-gradient(#e6ebf1, #aab3bf);
   border: 1px solid #0b0c0f;

@@ -900,6 +900,20 @@ int main(int argc, char **argv)
         return 2;
     g_setenv("XDG_CONFIG_HOME", dir, TRUE);          // never touch the real settings
 
+    // A theme that fails to load leaves switches invisible and drop-downs bare
+    // (Ubuntu's Yaru did on GTK 4.22, when the dark variant was asked for the
+    // new way): GTK only says so in a warning. CI runs this with GTK_THEME=Yaru.
+    static int theme_errors = 0;
+    g_log_set_writer_func(
+        +[](GLogLevelFlags level, const GLogField *fields, gsize n, gpointer) {
+            for (gsize i = 0; i < n; ++i)
+                if (!std::strcmp(fields[i].key, "MESSAGE") && fields[i].length < 0
+                    && std::strstr(static_cast<const char *>(fields[i].value), "Theme parser error"))
+                    ++theme_errors;
+            return g_log_writer_default(level, fields, n, nullptr);
+        },
+        nullptr, nullptr);
+
     Run run;
     GtkApplication *app = gtk_application_new("io.github.rigface.smoke", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app, "activate", G_CALLBACK(activate), &run);
@@ -907,6 +921,7 @@ int main(int argc, char **argv)
     const bool finished = run.next == STEPS.size();
     char *saved = g_build_filename(dir, "rigface", "config.json", nullptr);
     check("settings saved on close", g_file_test(saved, G_FILE_TEST_EXISTS));
+    check("the desktop's theme loaded without errors", theme_errors == 0);
     g_free(saved);
     run.panel.reset();
     g_object_unref(app);
