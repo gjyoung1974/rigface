@@ -256,14 +256,12 @@ void Panel::build()
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(prov);
 
-    // GTK 4.20 replaced the dark-theme switch and warns about the old one;
-    // the new one is set by number (GTK_INTERFACE_COLOR_SCHEME_DARK) so this
-    // still builds against the older GTK of Debian 12.
-    GtkSettings *settings = gtk_settings_get_default();
-    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme"))
-        g_object_set(settings, "gtk-interface-color-scheme", 2, nullptr);
-    else
-        g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, nullptr);
+    // The dark variant of whatever theme the desktop uses. GTK 4.20 deprecated
+    // this switch for gtk-interface-color-scheme, but setting that one makes
+    // GTK (4.22 still) parse the theme again after dropping the theme's own
+    // resources: with Ubuntu's Yaru every import then fails, and switches,
+    // drop-downs and tooltips are left without any style, the switches invisible.
+    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, nullptr);
 
     win = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(win), "Rigface");

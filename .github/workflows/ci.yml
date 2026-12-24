@@ -78,6 +78,10 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends $BUILD_DEPS $TEST_DEPS
+          # Ubuntu's own theme, which the smoke test is run with there
+          case "${{ matrix.distro.image }}" in ubuntu:*)
+            apt-get install -y --no-install-recommends yaru-theme-gtk ;;
+          esac
 
       - uses: actions/checkout@v4
         with:
@@ -94,6 +98,8 @@ jobs:
       - name: GUI smoke test
         env:
           GSK_RENDERER: cairo              # no GPU under Xvfb
+          # as on an Ubuntu desktop (empty: GTK's own theme)
+          GTK_THEME: ${{ startsWith(matrix.distro.image, 'ubuntu') && 'Yaru' || '' }}
         run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" make check
 
       - name: Backtrace of the smoke test
