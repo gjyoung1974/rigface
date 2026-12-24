@@ -141,7 +141,7 @@ const char *const DEFAULTS = R"({
  "vfo": [{"freq": 7100000, "mode": "LSB"}, {"freq": 14200000, "mode": "USB"}],
  "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
- "radio": "", "iq_swap": false, "audio_sink": "", "audio_source": "", "digi_audio": false,
+ "radio": "", "hpsdr_iq_swap": false, "audio_sink": "", "audio_source": "", "digi_audio": false,
  "qmx_iq_swap": false, "qmx_key_prompt": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
@@ -737,7 +737,7 @@ void PanelCore::apply_caps()
     show_caps();
     const Caps c = caps();
     const bool is_qmx = std::strcmp(c.kind, "qmx") == 0;
-    rx.iq_swap = cfg[is_qmx ? "qmx_iq_swap" : "iq_swap"].boolean();
+    rx.iq_swap = cfg[is_qmx ? "qmx_iq_swap" : "hpsdr_iq_swap"].boolean();
     rx.centre_fill = is_qmx ? qmx::IQ_HOLE : 0;
     for (size_t i = 0; i < 2; ++i) {
         Json &v = cfg["vfo"][i];

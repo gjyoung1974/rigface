@@ -442,7 +442,12 @@ void HpsdrRadio::run()
         if (npk % ratio == 0)              // TX stream is always 48 kHz
             send_ep2();
         if (chunks >= size_t(16 * ratio)) {        // 1008 audio samples, ~21 ms
+            // Protocol 1 radios send the band mirrored about the centre, as the
+            // Hermes does (its receive mixer turns the other way from its transmit
+            // one): Q is negated here so that higher frequencies come out higher.
             std::vector<cfloat> iq = dsp::unpack_iq(raw.data(), raw.size());
+            for (cfloat &v : iq)
+                v = std::conj(v);
             raw.clear();
             chunks = 0;
             if (on_iq)

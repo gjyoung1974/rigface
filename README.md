@@ -141,7 +141,9 @@ itself a steady tone, nor FM). Config keys: `anf`, `apf` (0–3), `cw_pitch`,
 Transmit drops automatically after three minutes or if the radio stops
 responding. Settings are saved to `~/.config/rigface/config.json` on
 exit; that file also holds a few things with no on-screen control:
-`iq_swap` (set true if the sidebands come out reversed), `mic_gain`, and
+`hpsdr_iq_swap` (set true if the sidebands come out reversed, which no
+Protocol 1 radio should need; before 0.2.5 this was `iq_swap`, and every such
+radio needed it), `mic_gain`, and
 the rig control port (below).
 
 ### Transmit meter and monitor (HPSDR)

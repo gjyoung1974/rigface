@@ -506,6 +506,8 @@ int serve(int port, const std::string &host, bool verbose, int parent, const std
         for (const cfloat &v : x)
             if (std::fabs(v.real()) >= 1.0f || std::fabs(v.imag()) >= 1.0f)
                 overflow = true;
+        for (cfloat &v : x)                // mirrored, as a Protocol 1 radio sends it
+            v = std::conj(v);
         const std::vector<uint8_t> raw = pack24(x);
         for (int p = 0; p < npk; ++p) {
             uint8_t pkt[1032] = {0xef, 0xfe, 0x01, 0x06, uint8_t(seq >> 24), uint8_t(seq >> 16),
