@@ -61,11 +61,10 @@ jobs:
       matrix:
         distro:
           # bookworm is also what Raspberry Pi OS (64-bit) is built on
-          - { image: "debian:bookworm", tag: debian12 }
           - { image: "debian:trixie", tag: debian13 }
+          - { image: "debian:forky", tag: debian14 }
           - { image: "ubuntu:24.04", tag: ubuntu24.04 }
           - { image: "ubuntu:26.04", tag: ubuntu26.04 }
-          - { image: "ubuntu:26.10", tag: ubuntu26.10 }
         arch:
           - { name: amd64, runner: ubuntu-24.04 }
           - { name: arm64, runner: ubuntu-24.04-arm }
