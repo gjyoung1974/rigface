@@ -23,6 +23,11 @@ Thus far two radios are supported:
 - **QRP Labs QMX / QMX+**, over its USB cable (CAT serial port plus its sound
   card in IQ mode). See [QMX](#qrp-labs-qmx) below.
 
+And, new and so far tried only against Hamlib's dummy rig: **any rig that
+[Hamlib](https://hamlib.github.io/) drives**, as a remote front panel for it
+(control, meters and the rig's audio; no I/Q). See
+[A rig behind Hamlib](#a-rig-behind-hamlib-rigctld).
+
 
 ## Operating
 
@@ -216,6 +221,13 @@ Start Rigface first, and do not run Hamlib's own `rigctld` beside it: both
 want port 4532 (the status line says so if the port was taken). Several
 programs can be connected at once, a digital mode program and a logger, say.
 
+A program that would rather talk to **flrig** can do that instead: Rigface
+answers flrig's XML-RPC protocol too, on flrig's port, 12345. That is
+fldigi's own way of controlling a radio, and "FLRig" is in the radio list of
+WSJT-X, JS8Call and whatever else is built on Hamlib. See
+[In place of flrig](#in-place-of-flrig).
+Both ways reach the same controls, and both can be in use at once.
+
 ### What it is for
 
 **FT8 and other digital modes (WSJT-X, JS8Call).** In *Settings → Radio*
@@ -225,8 +237,12 @@ Choosing a band in WSJT-X now tunes Rigface and puts it in DIGI; clicking a
 spot or turning the dial in Rigface shows up in WSJT-X. The audio is a
 separate matter from rig control: see below.
 
-**fldigi.** *Configure → Rig control → Hamlib*: rig **Hamlib NET rigctl**,
-device `127.0.0.1:4532`, *Use Hamlib* ticked, PTT via Hamlib command.
+**fldigi.** *Configure → Rig Control → flrig*: tick *Enable flrig xcvr control
+with fldigi as client*, address `127.0.0.1`, port `12345`, and leave flrig
+itself closed. fldigi then shows the frequency, mode and filter, with the
+mode's three filters in its bandwidth list, and the S-meter. (Or, as before,
+*Hamlib*: rig **Hamlib NET rigctl**, device `127.0.0.1:4532`, *Use Hamlib*
+ticked, PTT via Hamlib command.)
 
 **Logging.** A logger that speaks rigctld fills in frequency and mode for
 each contact: CQRLog (*Preferences → TRX control*, host `127.0.0.1`, port
@@ -242,6 +258,9 @@ text, so is `nc`:
     rigctl -m 2 -r 127.0.0.1:4532 F 7074000 M PKTUSB 0    # 40 m FT8, DIGI
     rigctl -m 2 -r 127.0.0.1:4532 M CW 250                # CW, the filter nearest 250 Hz
     rigctl -m 2 -r 127.0.0.1:4532 l STRENGTH              # -37: dB relative to S9
+    rigctl -m 2 -r 127.0.0.1:4532 L AF 0.4 U NR 1         # volume 40, noise reduction on
+    rigctl -m 2 -r 127.0.0.1:4532 G BAND_UP f             # the next band up, and where that is
+    rigctl -m 2 -r 127.0.0.1:4532 b "CQ TEST DE W1AW"     # QMX, CW mode: sent by its keyer
     echo f | nc -q1 127.0.0.1 4532
 
     # the band's noise, once a minute, for a propagation log
@@ -252,8 +271,8 @@ text, so is `nc`:
 `T 1` transmits and nothing but `T 0` (or Esc in the panel) stops it, so a
 script that keys the transmitter should make sure it always sends `T 0`.
 
-**From another computer.** Rig control only listens on this computer unless
-`rigctld_address` is set to `*`. There is no password, so anyone who can
+**From another computer.** Rig control (both ports) only listens on this
+computer unless `rigctld_address` is set to `*`. There is no password, so anyone who can
 reach the port can key the transmitter: do that only on a network you
 trust. Over anything else, leave it at `127.0.0.1` and carry the port over
 SSH from the other computer, which then uses `127.0.0.1:4532` as if Rigface
@@ -261,7 +280,12 @@ were local:
 
     ssh -N -L 4532:127.0.0.1:4532 you@shack-computer
 
-This carries rig control only, not the audio.
+This carries rig control only, not the audio. (`-L 12345:127.0.0.1:12345`
+does the same for a program using the flrig port.)
+
+A web page cannot use either port by way of your browser: a connection that
+turns out to be a browser's (an HTTP request on the rigctld port; a request
+with an `Origin` header on the flrig port) is closed without being acted on.
 
 ### The audio
 
@@ -290,16 +314,44 @@ device, by way of a loopback driver.
 | Split | `s` | `S 1 VFOB`, `S 0 VFOA` |
 | Transmit (other VFO's) frequency | `i` | `I 14076000` |
 | Transmit mode | `x` | `X USB 2400` |
+| Transmit frequency and mode together | `k` | `K 14076000 USB 2400` |
 | Signal strength, dB relative to S9 | `l STRENGTH` | |
+| A level (below) | `l AF` | `L AF 0.4` |
+| A function (below) | `u NR` | `U NR 1`, `U NR 0` |
+| The other VFO, a step, a band | | `G CPY`, `G XCHG`, `G UP`, `G BAND_UP` … |
+| Tuning step, Hz | `n` | `N 1000` |
+| RIT, Hz (a QMX's, set at the radio) | `j` | |
+| CW text (QMX, in CW mode) | | `b CQ DE W1AW`, `\stop_morse` |
 | Close the connection | | `q` |
+
+| Level | Is | Values |
+|---|---|---|
+| `AF` | the AF knob | 0 to 1 |
+| `RF` | the RF knob (HPSDR): −12 to +48 dB | 0 to 1 |
+| `RFPOWER` | the PWR knob (HPSDR) | 0 to 1 |
+| `NR`, `NB` | noise reduction and noise blanker, off and levels 1–3 | 0, 0.33, 0.67, 1 |
+| `AGC` | AGC | 0 off, 2 fast, 5 medium, 3 slow |
+| `CWPITCH` | CW pitch, Hz | 300 to 1000 |
+| `KEYSPD` | keyer speed, WPM | 5 to 60 |
+| `STRENGTH` | S-meter, dB relative to S9 | read only |
+| `SWR`, `RFPOWER_METER`, `RFPOWER_METER_WATTS` | while transmitting, on a radio that measures them (QMX) | read only |
+
+The functions are `NB`, `NR`, `ANF` and `APF`: on is level 1 unless it was on
+already. `G` takes `CPY` (the other VFO becomes this one), `XCHG` or `TOGGLE`
+(the A/B key), `UP` and `DOWN` (one tuning step) and `BAND_UP` and `BAND_DOWN`
+(the next band key the radio has, at the frequency and mode last used there).
+`l ?`, `u ?` and `G ?` list what the radio in use has.
 
 Also the long forms (`\set_freq 14074000`, `\get_mode` …), several commands
 on one line (`f m t`), extended replies (`+f` answers `Frequency: 14074000`
 and `RPRT 0`), and what Hamlib's NET rigctl asks on connecting
 (`\dump_state`, `\chk_vfo`, `\get_powerstat`, `\get_lock_mode`). A set
-command answers `RPRT 0`; `RPRT -1` is a value that was not understood or
-that the radio cannot do, `RPRT -4` a command that is not served (power,
-RIT, sending CW text, memories and the rest of Hamlib's list are not).
+command answers `RPRT 0`; `RPRT -1` is a value that was not understood,
+`RPRT -11` something this radio does not have (the RF knob on a QMX, a RIT
+or XIT other than 0), `RPRT -9` something it would not do just now (CW text
+outside CW mode), and `RPRT -4` a command that is not served: memories,
+antennas, repeater shifts and tones, raw CAT commands (`w`) and the rest of
+Hamlib's list.
 
 - Modes are `USB`, `LSB`, `CW`, `AM`, `FM` and `PKTUSB`, which is DIGI;
   `PKTLSB` maps to LSB. A width picks whichever of the mode's three filters
@@ -314,11 +366,52 @@ RIT, sending CW text, memories and the rest of Hamlib's list are not).
 - With a transverter, frequencies are the ones on the readout (144 MHz),
   not the radio's IF.
 
+### In place of flrig
+
+To a program that asks for flrig, Rigface is flrig: in fldigi, as above; in
+WSJT-X and JS8Call, *Settings → Radio*, Rig **FLRig FLRig**, PTT method
+**CAT**, Mode **Data/Pkt**; in any other program, its flrig radio type, at
+`127.0.0.1` port `12345`. Do not run flrig itself beside it: both want port
+12345, and whichever starts second goes without (**RADIO → Audio devices…**
+says whether Rigface has the port). To keep flrig for another radio, give
+Rigface another port or none: `flrig_port` in the config file, `0` for off.
+
+What it answers, by flrig's names (`system.listMethods` gives the whole
+list):
+
+- frequency and VFOs: `rig.get_vfo`, `rig.get_vfoA`, `rig.get_vfoB`,
+  `rig.set_vfo` and its `set_verify_` and `A` / `B` forms, `rig.mod_vfoA`,
+  `rig.get_AB`, `rig.set_AB`, `rig.swap`, `rig.vfoA2B`, `rig.get_split`,
+  `rig.set_split`;
+- mode and filter: `rig.get_modes` (`LSB USB CW DIGI AM FM`, as the radio has
+  them), `rig.get_mode`, `rig.set_mode`, `rig.get_sideband`, `rig.get_bws`
+  (the mode's three filters, by width), `rig.get_bw`, `rig.set_bw` (one of
+  those three), `rig.set_bandwidth` (the nearest to so many Hz);
+- transmit: `rig.get_ptt`, `rig.set_ptt`;
+- meters: `rig.get_smeter` (0–100, 50 at S9), `rig.get_DBM`,
+  `rig.get_Sunits`, `rig.get_pwrmeter` (watts), `rig.get_swrmeter`;
+- knobs, 0–100: `rig.get_volume`, `rig.set_volume`, `rig.mod_vol`, and the
+  same for `rfgain` and `power` on a radio that has them;
+- CW (QMX, CW mode): `rig.cwio_text` sends text with the radio's keyer,
+  `rig.cwio_set_wpm` sets its speed, `rig.cwio_send` with 0 stops it;
+- `rig.get_info`, `rig.get_update`, `rig.get_xcvr`, `main.get_version`.
+
+Not answered ("unknown method name", as from an older flrig): `rig.tune`
+(the panel's TUNE is a carrier until it is released, not a tuner's cycle),
+`rig.shutdown`, `rig.cat_string`, the microphone gain, passband tuning and
+FSK. `rig.swap` exchanges the two VFOs and leaves the one in use in use, as
+flrig does; `rig.set_AB` is the panel's A/B key.
+
+In CW, `rig.set_ptt` keys a carrier, as TRANSMIT does: a program sending CW
+text through `rig.cwio_text` (fldigi's *flrig CW keying*) must leave PTT
+alone, and the radio keys itself.
+
 ### Settings
 
-Config keys: `rigctld_port` (0 turns it off) and `rigctld_address`
-(`127.0.0.1`; `*` for every interface). `--rigctld-port PORT` overrides the
-port for one run, which is also how to run beside a real `rigctld`.
+Config keys: `rigctld_port` and `flrig_port` (0 turns either off) and
+`rigctld_address`, for both (`127.0.0.1`; `*` for every interface).
+`--rigctld-port PORT` and `--flrig-port PORT` override the ports for one run,
+which is also how to run beside a real `rigctld` or flrig.
 
 ## QRP Labs QMX
 
@@ -454,12 +547,65 @@ the CAT manual: `FT1;` is VFO B, not split; `KY;` is refused outside CW;
 `RX;` does not stop `KY` text; the menu has a type 8 (decimal) the manual
 leaves out; an empty menu text is refused.
 
+## A rig behind Hamlib (rigctld)
+
+**New. Tried against Hamlib 4.6.2's dummy rig (`rigctld -m 1`) and nothing
+else yet: not on a real radio, and not on the air.**
+
+For a transceiver that is neither of the above, Rigface can be the front panel
+of whatever Hamlib controls. It does not link Hamlib: it talks to `rigctld`,
+the daemon that comes with it, which you start for your rig:
+
+    rigctl -l                                        # find your rig's model number
+    rigctld -m 3073 -r /dev/ttyUSB0 -t 4534          # e.g. an IC-7300, on port 4534
+    rigface --radio hamlib:localhost:4534
+
+or type `hamlib:localhost:4534` under **RADIO → Radio address**. The port is
+4534 here, not rigctld's usual 4532, because Rigface serves 4532 itself for
+WSJT-X and the like (see [above](#wsjt-x-js8call-fldigi-and-loggers)); it
+refuses to be its own radio. `hamlib` alone means `localhost:4532`, for when
+`rigctld_port` is set to something else or 0. rigctld may run on another
+machine (`hamlib:shack-pi.local:4534`); do not start it with `--vfo`.
+
+What you get:
+
+- **Frequency, mode, split and PTT** go to the rig. The panel starts where the
+  rig is tuned, and follows its own knob and mode buttons afterwards (asked
+  four times a second). DIGI is the rig's PKTUSB where it has one, else USB.
+  A mode the panel has no key for (RTTY, say) is left alone until you pick
+  another. The mode keys and tuning range shown are the rig's, from what
+  rigctld says of it.
+- **The S-meter is the rig's own**, and so are the power and SWR readings
+  while transmitting, where Hamlib reads them from that rig.
+- **Receive audio**, if you name the sound device that carries it (**RADIO →
+  Audio devices… → Rig receive audio**: the rig's USB codec, or the sound card
+  it is wired to). The panel has no I/Q from such a rig, so it turns the audio
+  back into I/Q and runs its own receiver on it (filters, noise reduction,
+  notch, AGC), and
+  the scope shows the rig's passband (a few kHz wide, not a band). Without a
+  device the panel controls the rig silently.
+- **Transmit audio** is played into **Rig transmit audio**, with PTT through
+  rigctld: the microphone in the voice modes, the other program in DIGI.
+  **TUNE** sends a 1 kHz tone there (so it makes a carrier in the sideband
+  modes only). Never choose the speaker for it.
+- Rig control for other programs still works: WSJT-X talks to Rigface, and
+  Rigface to the rig.
+
+Left to the rig for now: transmit power and RF gain (the PWR and RF knobs are
+hidden), CW keying (the paddle and CW memories do not key such a rig) and its
+own filters (the panel's filter works on what the rig's lets through). A rig
+whose rigctld cannot switch split is retuned to the transmit frequency for
+each over instead. If rigctld stops, the panel waits and reconnects.
+
+Config keys: `radio` (`hamlib:host:port`), `hamlib_audio_in` and
+`hamlib_audio_out` (GStreamer elements, as `audio_sink`).
+
 # Requirements
 
     sudo apt install g++ make pkg-config libgtk-4-dev libgstreamer1.0-dev
     make                 # build/rigface and build/rigface-sim
     ./build/rigface --demo
-    make test            # rigctld, DSP, keyer and QMX CAT tests (no display needed)
+    make test            # rigctld, flrig, Hamlib client, DSP, keyer and QMX CAT tests (no display needed)
     make check           # that, and a smoke test against the simulator (needs a display)
     make sanitize        # make test again under the address and undefined-behaviour sanitizers
     make fuzz            # fuzz the parsers of untrusted input; see tests/fuzz/README.md
@@ -643,7 +789,7 @@ has been signed again; there is no TestFlight or App Store download yet.
   iPad with an M-series chip. The radio's sound card needs no driver. The
   receiver plays through the speaker or headphones. **The QMX path has been
   compiled but not yet tried on a radio.**
-- Not on the iPad yet: rig control for other programs (rigctld), the QMX's
+- Not on the iPad yet: rig control for other programs (rigctld, flrig), the QMX's
   configuration menu, editing CW memories and transverters, a CW key adapter.
 
 To build: open `ios/Rigface.xcodeproj`, set your development team on both
@@ -679,7 +825,7 @@ been run in an emulator, with the demo band.**
   card for the I/Q in and your voice out; the receiver plays through the
   speaker or headphones. **The QMX path has been compiled but not yet tried
   on a radio.**
-- Not on Android yet: rig control for other programs (rigctld), the QMX's
+- Not on Android yet: rig control for other programs (rigctld, flrig), the QMX's
   configuration menu, editing CW memories and transverters, a CW key adapter,
   listening with the app in the background.
 
@@ -735,6 +881,10 @@ to it. A third radio is another such class plus a line in `Panel.connect`.
 ## Not there yet
 
 This is beta software, expect things to be broken!
+
+A rig behind Hamlib has not been tried on a real radio; its power, RF gain and
+CW keying are not set from the panel, and it cannot yet be paired with an SDR
+for a real panadapter.
 
 A calibrated power/SWR readout in watts on HPSDR radios — their sensors are
 shown raw, as a share of full scale, and the DRV bar is computed from what is

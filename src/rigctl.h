@@ -3,12 +3,14 @@
 // programs choose the radio "Hamlib NET rigctl" at localhost:4532.
 //
 // Rigctl is the text protocol only, with no GTK in it, so that it can be
-// tested on its own; RigctlServer puts it on a TCP port in the GLib main loop.
+// tested on its own; Server puts it on a TCP port in the GLib main loop. The
+// same Rig and Server carry flrig's protocol (flrig.h).
 #pragma once
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,17 +44,62 @@ struct Rig {
     virtual void set_tx_freq(int64_t hz) = 0;
     virtual double strength() = 0;                     // dB relative to S9
     virtual rigface::Caps caps() = 0;
+
+    // ---- the rest a rig may leave out: as written here, it has none of it
+    /// The other VFO's mode and filter width; setting its mode leaves this
+    /// VFO as it is.
+    virtual Mode other_mode() { return mode(); }
+    virtual int other_passband() { return passband(); }
+    virtual bool set_other_mode(Mode) { return false; }
+    /// The widths of a mode's filters, Hz, in the order of their keys.
+    virtual std::vector<int> filters(Mode) { return {}; }
+    /// A level by Hamlib's name, in Hamlib's units: AF, RF, RFPOWER, NR, NB
+    /// and RFPOWER_METER 0..1; CWPITCH Hz; KEYSPD WPM; AGC one of AGC_*
+    /// below; SWR; RFPOWER_METER_WATTS. Nothing: this rig has no such level.
+    virtual std::optional<double> level(const std::string &) { return std::nullopt; }
+    /// False if the level cannot be set, or not to that. The meters never are.
+    virtual bool set_level(const std::string &, double) { return false; }
+    /// A function that is on or off, by Hamlib's name: NB, NR, ANF, APF.
+    virtual std::optional<bool> func(const std::string &) { return std::nullopt; }
+    virtual bool set_func(const std::string &, bool) { return false; }
+    /// CPY (the other VFO becomes this one), XCHG and TOGGLE (the other VFO),
+    /// UP and DOWN (one tuning step), BAND_UP and BAND_DOWN. False: not done.
+    virtual bool vfo_op(const std::string &) { return false; }
+    /// The ones of those this rig does.
+    virtual std::vector<std::string> vfo_ops() { return {}; }
+    virtual int step() { return 0; }                   // tuning step, Hz; 0: not known
+    virtual bool set_step(int) { return false; }
+    virtual int rit() { return 0; }                    // Hz; 0 while it is off
+    /// Send text in Morse with the rig's keyer, after what it is sending.
+    virtual bool send_morse(const std::string &) { return false; }
+    virtual bool stop_morse() { return false; }
+    virtual bool morse_busy() { return false; }
+    virtual int morse_wpm() { return int(level("KEYSPD").value_or(0)); }
+    /// What the radio is called.
+    virtual std::string name() { return "Rigface"; }
 };
 
-/// One client connection's protocol state.
-class Session {
+/// Hamlib's numbers for the AGC level.
+enum { AGC_OFF = 0, AGC_SUPERFAST = 1, AGC_FAST = 2, AGC_SLOW = 3, AGC_USER = 4, AGC_MEDIUM = 5,
+       AGC_AUTO = 6, AGC_LONG = 7, AGC_ON = 8 };
+
+/// One client connection's protocol state: bytes in, bytes out.
+struct Conn {
+    virtual ~Conn() = default;
+    /// Feed received bytes; returns what to send back.
+    virtual std::string feed(const std::string &bytes) = 0;
+    /// The connection is to be closed, once the reply has been sent.
+    virtual bool quit() const = 0;
+};
+
+/// A rigctld connection.
+class Session : public Conn {
 public:
     explicit Session(Rig &rig) : rig_(rig) {}
 
-    /// Feed received bytes; returns what to send back.
-    std::string feed(const std::string &bytes);
+    std::string feed(const std::string &bytes) override;
     /// The client asked to close the connection (q).
-    bool quit() const { return quit_; }
+    bool quit() const override { return quit_; }
 
     /// Run one command line (without its newline).
     std::string command(const std::string &line);
@@ -69,10 +116,12 @@ private:
 const char *hamlib_mode(Mode m);
 bool mode_from_hamlib(const std::string &name, Mode &out);
 
-/// The rigctld protocol on a TCP port, served from the GLib main loop.
+/// A protocol on a TCP port, served from the GLib main loop: `make` gives
+/// each connection its Conn (a rigctl::Session, a flrig::Session).
 class Server {
 public:
-    explicit Server(Rig &rig);
+    using Make = std::function<std::unique_ptr<Conn>()>;
+    explicit Server(Make make);
     ~Server();
     Server(const Server &) = delete;
     Server &operator=(const Server &) = delete;
@@ -87,7 +136,7 @@ public:
     void drop_client(Client *c);
 
 private:
-    Rig &rig_;
+    Make make_;
     GSocketService *service_ = nullptr;
     std::vector<std::unique_ptr<Client>> clients_;
 };

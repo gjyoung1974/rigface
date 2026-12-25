@@ -34,6 +34,8 @@
 #define RIGFACE_LOOPBACK 1                 // digi_audio: devices made with pw-loopback
 #endif
 
+#include "flrig.h"
+#include "hamlib.h"
 #include "protocol.h"
 #ifdef RIGFACE_SIM_THREAD
 #include "sim.h"
@@ -142,8 +144,8 @@ const char *const DEFAULTS = R"({
  "cur": 0, "fil": {}, "bands": {}, "step": 100, "rate": 192000, "agc": "MID",
  "af": 35, "rf_gain": 20, "power": 25, "mic_gain": 4.0,
  "radio": "", "hpsdr_iq_swap": false, "audio_sink": "", "audio_source": "", "digi_audio": false,
- "qmx_iq_swap": false, "qmx_key_prompt": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "",
- "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1",
+ "qmx_iq_swap": false, "qmx_key_prompt": false, "qmx_usb_tx_audio": true, "qmx_start_at_radio": false, "qmx_audio_in": "", "qmx_audio_out": "", "hamlib_audio_in": "", "hamlib_audio_out": "",
+ "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1", "flrig_port": 12345,
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true, "zoom": 1, "wf_sens": 1,
  "rec_dir": "",
@@ -623,6 +625,201 @@ struct PanelRig : rigctl::Rig {
     int64_t tx_freq() override { return p.other_vfo()["freq"].integer(); }
     void set_tx_freq(int64_t hz) override { p.set_other_freq(double(hz)); }
     double strength() override { return p.now.dbm + 73.0; }    // S9 is -73 dBm
+
+    Mode other_mode() override { return mode_from(p.other_vfo()["mode"].str()).value_or(Mode::USB); }
+    int other_passband() override { return int(p.display.other_hi - p.display.other_lo); }
+    bool set_other_mode(Mode m) override
+    {
+        if (!p.caps().has_mode(m))
+            return false;
+        p.other_vfo()["mode"] = mode_name(m);
+        p.apply_all();
+        return true;
+    }
+    std::vector<int> filters(Mode m) override
+    {
+        std::vector<int> widths;
+        for (int i = 0; i < 3; ++i) {
+            const auto [lo, hi] = p.filter_passband(m, i);
+            widths.push_back(int(hi - lo));
+        }
+        return widths;
+    }
+
+    /// NB and NR have levels 1..3 behind one key each: 0 is off.
+    static double stage(const Json &v) { return double(std::clamp<int64_t>(v.integer(), 0, 3)) / 3.0; }
+    std::optional<double> level(const std::string &name) override
+    {
+        const Caps c = p.caps();
+        const std::shared_ptr<Radio> r = p.radio;
+        if (name == "AF")
+            return p.cfg["af"].num() / 100.0;
+        if (name == "RF" && c.has_rf_gain && c.rf_gain_hi > c.rf_gain_lo)
+            return std::clamp((p.cfg["rf_gain"].num() - c.rf_gain_lo) / (c.rf_gain_hi - c.rf_gain_lo),
+                              0.0, 1.0);
+        if (name == "RFPOWER" && c.has_drive)
+            return p.cfg["power"].num() / 100.0;
+        if (name == "NR")
+            return stage(p.cfg["nr"]);
+        if (name == "NB")
+            return stage(p.cfg["nb"]);
+        if (name == "CWPITCH")
+            return double(p.display.pitch);
+        if (name == "KEYSPD")
+            return double(p.cfg["keyer_wpm"].integer(20));
+        if (name == "AGC")
+            switch (dsp::agc_from(p.cfg["agc"].str()).value_or(dsp::Agc::MID)) {
+            case dsp::Agc::FAST: return double(rigctl::AGC_FAST);
+            case dsp::Agc::MID: return double(rigctl::AGC_MEDIUM);
+            case dsp::Agc::SLOW: return double(rigctl::AGC_SLOW);
+            case dsp::Agc::OFF: return double(rigctl::AGC_OFF);
+            }
+        if (c.max_power > 0) {             // the radio measures its own output: while it sends
+            const bool tx = r && p.display.tx;
+            const double w = tx && !std::isnan(r->fwd_power.load()) ? r->fwd_power.load() : 0.0;
+            const double swr = tx ? r->swr.load() : NAN;
+            if (name == "RFPOWER_METER")
+                return std::clamp(w / c.max_power, 0.0, 1.0);
+            if (name == "RFPOWER_METER_WATTS")
+                return w;
+            if (name == "SWR")
+                return std::isnan(swr) || swr < 1.0 ? 1.0 : swr;
+        }
+        return std::nullopt;
+    }
+    bool set_level(const std::string &name, double v) override
+    {
+        const Caps c = p.caps();
+        if (name == "AF") {
+            p.set_knob("af", int(std::lround(v * 100)));
+        } else if (name == "RF" && c.has_rf_gain) {
+            p.set_knob("rf_gain", c.rf_gain_lo + int(std::lround(v * (c.rf_gain_hi - c.rf_gain_lo))));
+        } else if (name == "RFPOWER" && c.has_drive) {
+            p.set_knob("power", int(std::lround(v * 100)));
+        } else if (name == "NR" || name == "NB") {
+            p.cfg[name == "NR" ? "nr" : "nb"] = int(std::lround(v * 3));
+            p.apply_all();
+        } else if (name == "CWPITCH") {
+            if (v < dsp::CW_PITCH_MIN || v > dsp::CW_PITCH_MAX)
+                return false;
+            p.set_cw_pitch(int(std::lround(v)));
+        } else if (name == "KEYSPD") {
+            if (v < 5 || v > 60)
+                return false;
+            p.set_cw_wpm(int(std::lround(v)));
+        } else if (name == "AGC") {
+            dsp::Agc a;
+            switch (int(std::lround(v))) {
+            case rigctl::AGC_OFF: a = dsp::Agc::OFF; break;
+            case rigctl::AGC_SUPERFAST:
+            case rigctl::AGC_FAST: a = dsp::Agc::FAST; break;
+            case rigctl::AGC_MEDIUM:
+            case rigctl::AGC_AUTO:
+            case rigctl::AGC_ON: a = dsp::Agc::MID; break;
+            case rigctl::AGC_SLOW:
+            case rigctl::AGC_LONG: a = dsp::Agc::SLOW; break;
+            default: return false;
+            }
+            p.cfg["agc"] = dsp::agc_name(a);
+            p.apply_all();
+        } else {
+            return false;
+        }
+        return true;
+    }
+    std::optional<bool> func(const std::string &name) override
+    {
+        if (name == "NB" || name == "NR" || name == "APF")
+            return p.cfg[name == "NB" ? "nb" : name == "NR" ? "nr" : "apf"].integer() > 0;
+        if (name == "ANF")
+            return p.cfg["anf"].boolean();
+        return std::nullopt;
+    }
+    bool set_func(const std::string &name, bool on) override
+    {
+        const std::optional<bool> was = func(name);
+        if (!was)
+            return false;
+        if (*was == on)                    // on already: at the level it has
+            return true;
+        if (name == "ANF")
+            p.cfg["anf"] = on;
+        else
+            p.cfg[name == "NB" ? "nb" : name == "NR" ? "nr" : "apf"] = on ? 1 : 0;
+        p.apply_all();
+        return true;
+    }
+
+    std::vector<std::string> vfo_ops() override
+    {
+        return {"CPY", "XCHG", "TOGGLE", "UP", "DOWN", "BAND_UP", "BAND_DOWN"};
+    }
+    bool vfo_op(const std::string &op) override
+    {
+        if (op == "CPY") {
+            p.copy_vfo();
+        } else if (op == "XCHG" || op == "TOGGLE") {
+            p.swap_vfo();
+        } else if (op == "UP" || op == "DOWN") {
+            p.tune(op == "UP" ? p.step() : -p.step());
+        } else if (op == "BAND_UP" || op == "BAND_DOWN") {
+            // the band keys this radio has, by frequency; from between two
+            // bands, the nearest one that way
+            std::vector<std::pair<double, std::string>> bands;
+            for (const BandKey &b : hf_bands())
+                if (p.band_usable(b.name))
+                    bands.push_back({b.lo, b.name});
+            for (const Xvtr &x : p.transverters())
+                if (p.band_usable(x.name))
+                    bands.push_back({double(x.rf_lo), x.name});
+            std::sort(bands.begin(), bands.end());
+            const double f = double(freq());
+            const std::string cur = p.band_name(freq());
+            const std::pair<double, std::string> *to = nullptr;
+            for (const auto &b : bands) {
+                if (b.second == cur)
+                    continue;
+                if (op == "BAND_UP" ? (b.first > f && !to) : b.first < f)
+                    to = &b;
+            }
+            if (!to)
+                return false;
+            p.select_band(to->second);
+        } else {
+            return false;
+        }
+        return true;
+    }
+    int step() override { return p.step(); }
+    bool set_step(int hz) override
+    {
+        if (std::find(std::begin(STEPS), std::end(STEPS), hz) == std::end(STEPS))
+            return false;
+        p.cfg["step"] = hz;
+        p.apply_all();
+        return true;
+    }
+    int rit() override { return p.now.rit.value_or(0); }
+
+    /// CW text goes to a QMX's own keyer, as the CW memories do.
+    bool send_morse(const std::string &text) override
+    {
+        const std::shared_ptr<QmxRadio> q = p.qmx_radio();
+        return q && q->streaming && p.vfo_mode() == Mode::CW && !p.tx_on && q->send_cw(text);
+    }
+    bool stop_morse() override
+    {
+        const std::shared_ptr<QmxRadio> q = p.qmx_radio();
+        if (q)
+            p.stop_cw();
+        return q != nullptr;
+    }
+    bool morse_busy() override
+    {
+        const std::shared_ptr<QmxRadio> q = p.qmx_radio();
+        return q && q->cw_sending;
+    }
+    std::string name() override { return p.info && !p.info->name.empty() ? p.info->name : "Rigface"; }
     Caps caps() override
     {
         // transverter bands are tunable too (at their real frequencies)
@@ -633,17 +830,44 @@ struct PanelRig : rigctl::Rig {
     }
 };
 
+int PanelCore::rigctld_port() const
+{
+    const int64_t port = args.rigctld_port ? *args.rigctld_port : cfg.get("rigctld_port").integer(4532);
+    return port > 0 && port <= 65535 ? int(port) : 0;
+}
+
+int PanelCore::flrig_port() const
+{
+    const int64_t port = args.flrig_port ? *args.flrig_port : cfg.get("flrig_port").integer(12345);
+    return port > 0 && port <= 65535 ? int(port) : 0;
+}
+
 std::string PanelCore::start_rigctld()
 {
     rigctld->stop();
-    const int port = args.rigctld_port ? *args.rigctld_port : int(cfg["rigctld_port"].integer(4532));
-    if (port <= 0 || port > 65535)
+    const int port = rigctld_port();
+    if (!port)
         return "";
     const std::string addr = cfg["rigctld_address"].str("127.0.0.1");
     try {
         rigctld->start(addr, port);
     } catch (const std::exception &e) {
         return fmt("rigctld on %s port %d: %s", addr.c_str(), port, e.what());
+    }
+    return "";
+}
+
+std::string PanelCore::start_flrig()
+{
+    flrig_server->stop();
+    const int port = flrig_port();
+    if (!port)
+        return "";
+    const std::string addr = cfg["rigctld_address"].str("127.0.0.1");
+    try {
+        flrig_server->start(addr, port);
+    } catch (const std::exception &e) {    // flrig itself is running, most likely
+        return fmt("flrig protocol on %s port %d: %s", addr.c_str(), port, e.what());
     }
     return "";
 }
@@ -671,8 +895,13 @@ void PanelCore::start()
     transverters_changed();
     apply_caps();
     rig_link_ = std::make_unique<PanelRig>(*this);
-    rigctld = std::make_unique<rigctl::Server>(*rig_link_);
+    rigctld = std::make_unique<rigctl::Server>(
+        [this] { return std::make_unique<rigctl::Session>(*rig_link_); });
     if (const std::string err = start_rigctld(); !err.empty())
+        std::fprintf(stderr, "%s\n", err.c_str());
+    flrig_server = std::make_unique<rigctl::Server>(
+        [this] { return std::make_unique<flrig::Session>(*rig_link_); });
+    if (const std::string err = start_flrig(); !err.empty())
         std::fprintf(stderr, "%s\n", err.c_str());
     if (paddle_error = start_paddle(); !paddle_error.empty())
         std::fprintf(stderr, "%s\n", paddle_error.c_str());
@@ -797,6 +1026,9 @@ void PanelCore::apply_radio()
     radio->set_rate(rate());
     if (const std::shared_ptr<QmxRadio> q = qmx_radio())
         q->cw_wpm = int(std::clamp<int64_t>(cfg["keyer_wpm"].integer(20), 5, 60));
+    if (const auto h = std::dynamic_pointer_cast<HamlibRadio>(radio))   // if the rig does not tell its own
+        h->cw_pitch = int(std::clamp<int64_t>(cfg["cw_pitch"].integer(600), dsp::CW_PITCH_MIN,
+                                              dsp::CW_PITCH_MAX));
 }
 
 /// Push the whole state to DSP and radio, work out `display`, and show it.
@@ -1260,8 +1492,7 @@ void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t>
     // A session starting on the radio's frequency (start_at_radio): the radio
     // is sent nothing until this has taken its frequency and mode, whatever
     // was stored in it meanwhile (tick() can come before this does)
-    const std::shared_ptr<QmxRadio> q = std::dynamic_pointer_cast<QmxRadio>(r);
-    const bool start = q && q->radio_leads;
+    const bool start = r->radio_leads;
     if (!start && (tx_on || ext_tx))
         return;
     if (f && (start || r->rx_freq == *f)) {   // the radio's frequency is the IF through a transverter
@@ -1287,7 +1518,7 @@ void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t>
     }
     apply_all();
     if (start)
-        q->radio_leads = false;            // from here on the panel's are the radio's
+        r->radio_leads = false;            // from here on the panel's are the radio's
     if (refused) {
         show_caps();                       // the key goes off
         show_status();
@@ -1494,7 +1725,8 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
     info = known;
     conn_t_ = monotonic();
     const RadioAddr where = parse_radio(addr);
-    const std::string what = where.qmx ? "QMX" : addr;
+    const hamlib::Target rigctld_at = hamlib::parse_target(where.target);
+    const std::string what = where.qmx ? "QMX" : where.hamlib ? "rigctld at " + rigctld_at.text() : addr;
     status = "Connecting to " + what + "…";
     scope_message = "WAITING FOR " + what;
 
@@ -1529,6 +1761,29 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
         const std::string target = !where.target.empty() || sim ? where.target : cfg["qmx_port"].str();
         open = [q, target, in, out] { q->open(target, in, out); };
         r = q;
+    } else if (where.hamlib) {
+        // rigctld's usual port is the one served here for other programs: a
+        // panel that is its own radio would chase its own tail
+        if (rigctld_at.local() && rigctld && rigctld->running() && rigctld_at.port == rigctld_port()) {
+            status = fmt("Port %d on this machine is RigFace's own rig control: start rigctld on "
+                         "another (rigctld -t 4534) and use hamlib:localhost:4534",
+                         rigctld_at.port);
+            scope_message = "NOT CONNECTED";
+            apply_caps();
+            return;
+        }
+        auto h = std::make_shared<HamlibRadio>();
+        std::weak_ptr<Radio> weak = h;
+        h->on_panel = [this, idle = idle_, weak](std::optional<int64_t> f, std::optional<Mode> m) {
+            idle([this, weak, f, m] {
+                if (auto same = weak.lock())
+                    on_panel(same, f, m);
+            });
+        };
+        const std::string in = !audio_in.empty() ? audio_in : cfg["hamlib_audio_in"].str();
+        const std::string out = !audio_out.empty() ? audio_out : cfg["hamlib_audio_out"].str();
+        open = [h, target = where.target, in, out] { h->open(target, in, out); };
+        r = h;
     } else {
         auto h = std::make_shared<HpsdrRadio>();
         h->rate = rate();
@@ -1556,7 +1811,9 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
         return;
     }
     apply_caps();
-    if (!known && !where.qmx) {            // ask the radio what it is, off the GTK thread
+    if (where.hamlib)
+        info = r->info();                  // the rig's name, as rigctld has it
+    if (!known && !where.qmx && !where.hamlib) {   // ask the radio what it is, off the GTK thread
         std::thread([this, idle = idle_, addr, port, r] {
             std::vector<hpsdr::Found> found = hpsdr::discover({addr}, port, 0.5);
             if (found.empty())
@@ -2147,6 +2404,20 @@ void PanelCore::apply_audio_settings(const std::string &sink, const std::string 
     open_audio();
 }
 
+/// The devices carrying the audio of a rig behind rigctld (HamlibRadio).
+void PanelCore::apply_hamlib_audio(const std::string &in, const std::string &out)
+{
+    if (in == cfg["hamlib_audio_in"].str() && out == cfg["hamlib_audio_out"].str())
+        return;
+    cfg["hamlib_audio_in"] = in;
+    cfg["hamlib_audio_out"] = out;
+    save_config();
+    if (radio && std::strcmp(radio->caps.kind, "hamlib") == 0) {   // they are opened with the rig
+        set_tx(false);
+        connect(cfg["radio"].str());
+    }
+}
+
 // ---- sound devices for other programs (digi_audio) ------------------------------------------
 
 namespace {
@@ -2700,7 +2971,8 @@ bool PanelCore::tick()
             }
         }
         const double gain = r->caps.has_rf_gain ? cfg["rf_gain"].num() : 0.0;
-        now.dbm = rx.level_dbfs - gain + r->caps.smeter_cal;
+        const double own = r->smeter_dbm;  // a rig with an S-meter of its own (Hamlib)
+        now.dbm = std::isnan(own) ? rx.level_dbfs - gain + r->caps.smeter_cal : own;
         levels_.push_back(rx.level_dbfs);
         if (levels_.size() > 30)
             levels_.pop_front();
@@ -2757,6 +3029,8 @@ void PanelCore::shutdown()
     closed_ = true;
     if (rigctld)
         rigctld->stop();
+    if (flrig_server)
+        flrig_server->stop();
     if (pota_feed)
         pota_feed->stop();
     if (cluster_feed)

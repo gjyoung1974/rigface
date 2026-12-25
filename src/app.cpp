@@ -542,7 +542,7 @@ GtkWidget *Panel::build_conn_menu()
     gtk_label_set_xalign(GTK_LABEL(cap), 0.0f);
     gtk_box_append(GTK_BOX(box), cap);
     addr_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(addr_entry), "192.168.1.50, or qmx");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(addr_entry), "192.168.1.50, qmx, or hamlib:localhost:4534");
     gtk_editable_set_text(GTK_EDITABLE(addr_entry), cfg["radio"].str().c_str());
     gtk_box_append(GTK_BOX(box), addr_entry);
 
@@ -640,6 +640,13 @@ void Panel::show()
         gtk_range_set_value(GTK_RANGE(sc), d.pitch);
         syncing_gain_ = false;
     }
+    // AF and PWR, when a rig control program set them
+    for (const char *knob : {"af", "power"})
+        if (GtkWidget *sc = sliders[knob]; int(gtk_range_get_value(GTK_RANGE(sc))) != cfg[knob].integer()) {
+            syncing_gain_ = true;
+            gtk_range_set_value(GTK_RANGE(sc), double(cfg[knob].integer()));
+            syncing_gain_ = false;
+        }
     for (const char *knob : {"sidetone", "cw_pitch"})
         for (GtkWidget *w : knob_rows[knob])
             gtk_widget_set_visible(w, cw);
@@ -1436,16 +1443,44 @@ void Panel::show_audio_settings()
     d.add("Microphone", in->widget,
           "What is transmitted in the voice modes; for WSJT-X and the like, "
           "the device that program plays into.");
-    const std::string where = rigctld && rigctld->running()
-                                  ? fmt("Hamlib NET rigctl on %s port %d",
-                                        cfg["rigctld_address"].str("127.0.0.1").c_str(),
-                                        args.rigctld_port ? *args.rigctld_port
-                                                          : int(cfg["rigctld_port"].integer(4532)))
-                                  : std::string("off (rigctld_port in the settings file)");
+    const std::string host = cfg["rigctld_address"].str("127.0.0.1");
+    const std::string where =
+        (rigctld && rigctld->running()
+             ? fmt("Hamlib NET rigctl on %s port %d", host.c_str(), rigctld_port())
+             : rigctld_port() ? fmt("Hamlib NET rigctl: port %d is in use", rigctld_port())
+                              : std::string("Hamlib NET rigctl: off (rigctld_port in the settings file)"))
+        + "\n"
+        + (flrig_server && flrig_server->running()
+               ? fmt("flrig on %s port %d", host.c_str(), flrig_port())
+               : flrig_port() ? fmt("flrig: port %d is in use (is flrig running?)", flrig_port())
+                              : std::string("flrig: off (flrig_port in the settings file)"));
     GtkWidget *cat = new_label(where.c_str(), "hint", 0.0f);
     gtk_label_set_selectable(GTK_LABEL(cat), TRUE);
     d.add("Rig control", cat,
-          "For WSJT-X, JS8Call, fldigi and loggers: frequency, mode and PTT.");
+          "For WSJT-X, JS8Call, fldigi and loggers: frequency, mode, PTT and the knobs. "
+          "Choose either radio type in the other program.");
+    // a rig behind rigctld hands over audio, not I/Q: which devices carry it
+    std::shared_ptr<DeviceChoice> rig_in, rig_out;
+    if (parse_radio(cfg["radio"].str()).hamlib) {
+        auto not_ours = [](std::vector<AudioDevice> v) {
+            std::erase_if(v, [](const AudioDevice &a) {
+                return a.element.find("rigface_receive") != std::string::npos
+                       || a.element.find("rigface_transmit") != std::string::npos;
+            });
+            return v;
+        };
+        rig_in = std::make_shared<DeviceChoice>(not_ours(audio_devices(true)),
+                                                cfg["hamlib_audio_in"].str(), "None");
+        d.add("Rig receive audio", rig_in->widget,
+              "The sound device that carries the rig's received audio (its USB codec, or the "
+              "sound card it is wired to). The panel's receiver, filters and scope work on it. "
+              "None: the panel controls the rig and shows its meters, silently.");
+        rig_out = std::make_shared<DeviceChoice>(not_ours(audio_devices(false)),
+                                                 cfg["hamlib_audio_out"].str(), "None");
+        d.add("Rig transmit audio", rig_out->widget,
+              "Where the microphone (or a data program) is played for the rig to transmit. "
+              "Never the speaker: what is played here goes out on the air.");
+    }
     GtkWidget *digi = nullptr;
     if (digi_audio_possible()) {
         digi = gtk_switch_new();
@@ -1460,11 +1495,15 @@ void Panel::show_audio_settings()
     }
     GtkWidget *win_ = d.win;
     d.button("Cancel", false, [win_] { gtk_window_destroy(GTK_WINDOW(win_)); });
-    d.button("Save", true, [this, win_, in, out, digi] {
+    d.button("Save", true, [this, win_, in, out, digi, rig_in, rig_out] {
         const std::string sink_ = out->get(), source = in->get();
         const bool digi_on = digi && gtk_switch_get_active(GTK_SWITCH(digi));
+        const std::string rig_source = rig_in ? rig_in->get() : "", rig_sink = rig_out ? rig_out->get() : "";
+        const bool rig = rig_in && rig_out;
         gtk_window_destroy(GTK_WINDOW(win_));
         apply_audio_settings(sink_, source);
+        if (rig)
+            apply_hamlib_audio(rig_source, rig_sink);
         if (digi)
             set_digi_audio(digi_on);
     });
@@ -1691,7 +1730,7 @@ static void usage(FILE *to)
     std::fputs(
         "usage: rigface [-h] [--radio ADDR] [--demo [{hpsdr,qmx}]]\n"
         "               [--rate {48000,96000,192000,384000}] [--audio-sink GST]\n"
-        "               [--rigctld-port PORT]\n"
+        "               [--rigctld-port PORT] [--flrig-port PORT]\n"
         "\n"
         "GTK front panel for the Radioberry and other HPSDR Protocol-1 radios, and the\n"
         "QRP Labs QMX\n"
@@ -1699,14 +1738,19 @@ static void usage(FILE *to)
         "options:\n"
         "  -h, --help        show this help message and exit\n"
         "  --radio ADDR      network address of an HPSDR radio, or 'qmx' /\n"
-        "                    'qmx:" QMX_TTY "' for a QMX on USB (default: discover)\n"
+        "                    'qmx:" QMX_TTY "' for a QMX on USB, or\n"
+        "                    'hamlib:HOST:PORT' for a rig behind Hamlib's rigctld\n"
+        "                    (default: discover)\n"
         "  --demo [{hpsdr,qmx}]\n"
         "                    run against a built-in simulated band (optionally as a QMX)\n"
         "  --rate RATE       sample rate / scope span\n"
         "  --audio-sink GST  GStreamer sink, e.g. '" SINK_EXAMPLE "'\n"
         "  --rigctld-port PORT\n"
         "                    serve the Hamlib rigctld protocol on this TCP port\n"
-        "                    (default 4532; 0 turns it off)\n",
+        "                    (default 4532; 0 turns it off)\n"
+        "  --flrig-port PORT\n"
+        "                    serve flrig's XML-RPC protocol on this TCP port\n"
+        "                    (default 12345; 0 turns it off)\n",
         to);
 }
 
@@ -1765,6 +1809,14 @@ int run_app(int argc, char **argv)
             if (value->empty() || *end || port < 0 || port > 65535)
                 return fail("--rigctld-port must be 0..65535");
             args.rigctld_port = int(port);
+        } else if (a == "--flrig-port") {
+            if (!need())
+                return fail("--flrig-port needs a port number");
+            char *end = nullptr;
+            const long port = std::strtol(value->c_str(), &end, 10);
+            if (value->empty() || *end || port < 0 || port > 65535)
+                return fail("--flrig-port must be 0..65535");
+            args.flrig_port = int(port);
         } else {
             return fail("unknown argument " + a);
         }

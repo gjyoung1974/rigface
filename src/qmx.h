@@ -127,12 +127,7 @@ public:
     /// read from it (and told through on_panel) instead of being set from
     /// rx_freq.
     bool start_at_radio = false;
-    /// Set while what was read then has yet to be taken up by whoever sets
-    /// rx_freq, tx_freq, split and the mode: until that is cleared (after
-    /// storing the radio's values in them) none of those is sent to the radio.
-    /// They may still hold where the panel was last, and the report through
-    /// on_panel may be a while in reaching it.
-    std::atomic<bool> radio_leads{false};
+    /// See Radio::radio_leads for what holds until the panel has done so.
 
     // ---- RIT and SWR protection, as the radio reports them
     std::atomic<int> rit{0};               // Hz, set at the radio

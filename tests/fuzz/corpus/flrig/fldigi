@@ -1,0 +1,90 @@
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 112
+
+<?xml version="1.0"?>
+<methodCall><methodName>system.listMethods</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 106
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_xcvr</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 105
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_vfo</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 107
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_modes</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 105
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_bws</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 104
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_bw</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 108
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_smeter</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 107
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_notch</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 108
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_update</methodName>
+<params></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 106
+
+<?xml version="1.0"?>
+<methodCall><methodName>rig.get_info</methodName>
+<params></params></methodCall>

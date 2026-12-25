@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -121,6 +122,100 @@ inline std::string last_error()
 #else
     return std::strerror(errno);
 #endif
+}
+
+/// A TCP connection to `host`:`port`, waiting at most `ms` for it: the socket
+/// (blocking), or -1 with the reason in `why`. Keepalive and no delay are set:
+/// what goes over it is short commands and their answers.
+inline int tcp_connect(const std::string &host, int port, int ms, std::string &why)
+{
+    init();
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *list = nullptr;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &list) != 0 || !list) {
+        why = "no such host";
+        return -1;
+    }
+    why = "no address";
+    int s = -1;
+    for (const addrinfo *a = list; a && s < 0; a = a->ai_next) {
+        s = int(socket(a->ai_family, a->ai_socktype, a->ai_protocol));
+        if (s < 0) {
+            why = last_error();
+            continue;
+        }
+        set_nonblocking(s);
+        bool ok = ::connect(s, a->ai_addr, socklen_t(a->ai_addrlen)) == 0;
+        if (!ok) {
+#ifdef _WIN32
+            const bool pending = WSAGetLastError() == WSAEWOULDBLOCK;
+            WSAPOLLFD p = {SOCKET(s), POLLWRNORM, 0};
+            const int n = pending ? WSAPoll(&p, 1, ms) : -1;
+#else
+            const bool pending = errno == EINPROGRESS;
+            pollfd p = {s, POLLOUT, 0};
+            const int n = pending ? poll(&p, 1, ms) : -1;
+#endif
+            if (!pending) {
+                why = last_error();
+            } else if (n == 0) {
+                why = "no answer";
+            } else {
+                int err = 0;
+                socklen_t len = sizeof err;
+                getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len);
+                ok = n > 0 && err == 0;
+                if (!ok) {
+#ifdef _WIN32
+                    WSASetLastError(err);
+#else
+                    errno = err;
+#endif
+                    why = err ? last_error() : "no answer";
+                }
+            }
+        }
+        if (!ok) {
+            close(s);
+            s = -1;
+        }
+    }
+    freeaddrinfo(list);
+    if (s < 0)
+        return -1;
+#ifdef _WIN32
+    u_long off = 0;
+    ioctlsocket(SOCKET(s), FIONBIO, &off);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) & ~O_NONBLOCK);
+#endif
+    set_option(s, SOL_SOCKET, SO_KEEPALIVE, 1);
+    set_option(s, IPPROTO_TCP, TCP_NODELAY, 1);
+#ifdef SO_NOSIGPIPE
+    set_option(s, SOL_SOCKET, SO_NOSIGPIPE, 1);     // macOS, iOS: no signal for a closed peer
+#endif
+    why.clear();
+    return s;
+}
+
+/// Send all of `data`; false once the connection is gone.
+inline bool send_all(int s, const char *data, size_t len)
+{
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL;
+#else
+    const int flags = 0;
+#endif
+    while (len) {
+        const auto n = ::send(s, data, int(len), flags);
+        if (n <= 0)
+            return false;
+        data += n;
+        len -= size_t(n);
+    }
+    return true;
 }
 
 }  // namespace rigface::net

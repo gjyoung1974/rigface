@@ -1,4 +1,4 @@
-// What the two radio backends (HpsdrRadio, QmxRadio) have in common.
+// What the radio backends (HpsdrRadio, QmxRadio, HamlibRadio) have in common.
 #pragma once
 
 #include <atomic>
@@ -77,11 +77,17 @@ struct TxMonitor {
 };
 
 /// 'qmx', 'qmx:/dev/ttyACM0' or a serial device path -> {qmx = true, tty or ""};
+/// 'hamlib', 'hamlib:host' or 'hamlib:host:port' -> {hamlib = true, what
+/// follows the colon}: a rig behind Hamlib's rigctld (hamlib.h);
 /// anything else is the network address of an HPSDR radio.
 struct RadioAddr {
     bool qmx;
     std::string target;
-    bool operator==(const RadioAddr &o) const { return qmx == o.qmx && target == o.target; }
+    bool hamlib = false;
+    bool operator==(const RadioAddr &o) const
+    {
+        return qmx == o.qmx && hamlib == o.hamlib && target == o.target;
+    }
 };
 RadioAddr parse_radio(const std::string &addr);
 
@@ -122,6 +128,17 @@ public:
     std::atomic<double> swr{NAN};          // NaN when not known
     /// Transmitting because of the radio's own PTT, key or paddle, not `mox`.
     std::atomic<bool> hw_tx{false};
+    /// The signal strength as the radio itself measures it, dBm; NaN for a
+    /// radio whose S-meter is worked out here, from its I/Q.
+    std::atomic<double> smeter_dbm{NAN};
+    /// A radio that starts where it is tuned (its frequency and mode are read
+    /// and told through on_panel, not set from rx_freq): set by it while what
+    /// was read has yet to be taken up by whoever sets rx_freq, tx_freq, split
+    /// and the mode. Until that is cleared (after storing the radio's values
+    /// in them) none of those is sent to the radio: they may still hold where
+    /// the panel was last, and the report through on_panel may be a while in
+    /// reaching it.
+    std::atomic<bool> radio_leads{false};
 
     /// Text for the status line when not streaming; empty if there is none.
     std::string error() const
