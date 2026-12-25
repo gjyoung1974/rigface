@@ -53,6 +53,12 @@ RadioAddr parse_radio(const std::string &addr)
     }
     if (addr.rfind("/dev/", 0) == 0)
         return {true, addr};
+    if (low == "hamlib" || low.rfind("hamlib:", 0) == 0) {
+        std::string t = addr.size() > 7 ? addr.substr(7) : "";
+        const size_t a = t.find_first_not_of(" \t\r\n");
+        const size_t b = t.find_last_not_of(" \t\r\n");
+        return {false, a == std::string::npos ? "" : t.substr(a, b - a + 1), true};
+    }
     return {false, addr};
 }
 

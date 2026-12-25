@@ -2,6 +2,7 @@
 //
 //   make check        (needs a display; plays no sound)
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <unistd.h>
 
 #include "app.h"
+#include "rigctl.h"
 
 using namespace rigface;
 
@@ -94,7 +96,7 @@ int free_tcp_port()
     return port;
 }
 
-int rigctld_port = 0;
+int rigctld_port = 0, flrig_port = 0;
 
 /// A rigctld client in its own thread (the server runs in the GTK main loop):
 /// send everything, then collect replies until the server closes the connection.
@@ -102,14 +104,14 @@ struct RigClient {
     std::string reply;
     std::thread thread;
 
-    void run(const std::string &send)
+    void run(const std::string &send, int port = rigctld_port)
     {
         reply.clear();
-        thread = std::thread([this, send] {
+        thread = std::thread([this, send, port] {
             int s = socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in a{};
             a.sin_family = AF_INET;
-            a.sin_port = htons(uint16_t(rigctld_port));
+            a.sin_port = htons(uint16_t(port));
             a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             if (::connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0
                 && write(s, send.data(), send.size()) == ssize_t(send.size())) {
@@ -122,7 +124,89 @@ struct RigClient {
             close(s);
         });
     }
-} rig_client;
+} rig_client, flrig_client;
+
+/// A rig behind "rigctld", for the Hamlib backend: this program's own rigctld
+/// protocol in front of a pretend rig, serving one connection in a thread of
+/// its own (the panel asks from the GTK thread when it connects, and waits).
+struct RigBehindRigctld : rigctl::Rig {
+    std::atomic<int64_t> f{7'030'000}, tf{7'030'000};
+    std::atomic<Mode> m{Mode::CW};
+    std::atomic<bool> tx{false}, sp{false};
+    std::atomic<double> db{-12.0};
+    int port = 0, listener = -1;
+    std::thread thread;
+
+    int64_t freq() override { return f; }
+    void set_freq(int64_t hz) override { f = hz; }
+    Mode mode() override { return m; }
+    int passband() override { return 2400; }
+    bool set_mode(Mode x, int) override
+    {
+        m = x;
+        return true;
+    }
+    bool ptt() override { return tx; }
+    bool set_ptt(bool on) override
+    {
+        tx = on;
+        return true;
+    }
+    int vfo() override { return 0; }
+    void set_vfo(int) override {}
+    bool split() override { return sp; }
+    void set_split(bool on) override { sp = on; }
+    int64_t tx_freq() override { return tf; }
+    void set_tx_freq(int64_t hz) override { tf = hz; }
+    double strength() override { return db; }
+    Caps caps() override
+    {
+        return Caps{"fake", {48000}, {Mode::LSB, Mode::USB, Mode::CW, Mode::DIGI}, 100'000, 54'000'000,
+                    false, 0, 0, false, 0.0, -20.0};
+    }
+
+    bool start()
+    {
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof a;
+        if (listener < 0 || bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0
+            || getsockname(listener, reinterpret_cast<sockaddr *>(&a), &len) != 0 || listen(listener, 1) != 0)
+            return false;
+        port = ntohs(a.sin_port);
+        thread = std::thread([this] {
+            pollfd waiting{listener, POLLIN, 0};
+            const int s = poll(&waiting, 1, 5000) > 0 ? accept(listener, nullptr, nullptr) : -1;
+            close(listener);
+            if (s < 0)
+                return;
+            rigctl::Session session(*this);
+            char buf[1024];
+            ssize_t n;
+            while (!session.quit() && (n = read(s, buf, sizeof buf)) > 0) {
+                const std::string reply = session.feed(std::string(buf, size_t(n)));
+                if (write(s, reply.data(), reply.size()) != ssize_t(reply.size()))
+                    break;
+            }
+            close(s);
+        });
+        return true;
+    }
+} far_rig;
+
+/// One call of flrig's XML-RPC, as Hamlib posts it; `close` on the last one,
+/// so that the server ends the connection.
+std::string flrig_call(const std::string &method, const std::string &value = "", bool close = false)
+{
+    const std::string body = "<?xml version=\"1.0\"?>\r\n<methodCall><methodName>" + method + "</methodName>\r\n"
+                             + (value.empty() ? "" : "<params><param><value>" + value + "</value></param></params>")
+                             + "</methodCall>\r\n";
+    return "POST /RPC2 HTTP/1.1\r\nUser-Agent: XMLRPC++ 0.8\r\nHost: 127.0.0.1:12345\r\n"
+           "Content-type: text/xml\r\n" + std::string(close ? "Connection: close\r\n" : "")
+           + "Content-length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
 
 // What the simulated QMX answers to a CAT query, a moment later (-1: nothing).
 std::atomic<int> qmx_said{-1};
@@ -836,6 +920,11 @@ const std::vector<Step> STEPS = {
          check("rigctld listening", p.rigctld && p.rigctld->running());
          // what WSJT-X does through Hamlib: tune, set the mode, key and unkey
          rig_client.run("\\chk_vfo\nF 14074000.000000\nM CW 0\nT 1\nt\nf\nm\nT 0\nq\n");
+         // and a program that would use flrig, at the same time: the knobs
+         check("flrig protocol listening", p.flrig_server && p.flrig_server->running());
+         flrig_client.run(flrig_call("main.get_version") + flrig_call("rig.set_volume", "<i4>41</i4>")
+                              + flrig_call("rig.get_volume") + flrig_call("rig.get_AB", "", true),
+                          flrig_port);
      }},
     {1500, [](Panel &p) {
          rig_client.thread.join();
@@ -847,6 +936,23 @@ const std::vector<Step> STEPS = {
                vfo_freq(p) == 14'074'000 && p.vfo_mode() == Mode::CW && p.radio->rx_freq == 14'074'000);
          check("rigctld PTT released", !p.tx_on && !p.radio->mox);
          check("rigctld client gone", p.rigctld->clients() == 0);
+         flrig_client.thread.join();
+         auto count = [](const std::string &in, const std::string &what) {
+             int n = 0;
+             for (size_t at = 0; (at = in.find(what, at)) != std::string::npos; at += what.size())
+                 ++n;
+             return n;
+         };
+         check("flrig over TCP: four replies",
+               count(flrig_client.reply, "HTTP/1.1 200 OK\r\n") == 4
+                   && count(flrig_client.reply, "</methodResponse>\r\n") == 4
+                   && flrig_client.reply.find("<value>2.0.05</value>") != std::string::npos
+                   && flrig_client.reply.find("<value><i4>41</i4></value>") != std::string::npos
+                   && flrig_client.reply.find(p.cfg["cur"].integer() ? "<value>B</value>" : "<value>A</value>")
+                          != std::string::npos);
+         check("flrig set the volume, and the AF knob shows it",
+               p.cfg["af"].integer() == 41 && int(gtk_range_get_value(GTK_RANGE(p.sliders["af"]))) == 41);
+         check("flrig client gone", p.flrig_server->clients() == 0);
 
          p.apply_audio_settings("fakesink", "audiotestsrc is-live=true");
          check("audio settings stored", p.cfg["audio_sink"].str() == "fakesink"
@@ -858,6 +964,70 @@ const std::vector<Step> STEPS = {
     {800, [](Panel &p) {
          check("still streaming after the audio change", p.radio && p.radio->streaming);
          gtk_window_destroy(GTK_WINDOW(p.settings_win));
+
+         // ---- a rig behind Hamlib's rigctld: control and meters, no I/Q
+         check("Hamlib: this panel's own rigctld port is refused as a radio",
+               (p.connect("hamlib:127.0.0.1:" + std::to_string(rigctld_port)), !p.radio)
+                   && p.status.find("own rig control") != std::string::npos);
+         check("Hamlib: a pretend rigctld to connect to", far_rig.start());
+         p.connect("hamlib:127.0.0.1:" + std::to_string(far_rig.port));
+         check("Hamlib: connected", p.radio && std::strcmp(p.radio->caps.kind, "hamlib") == 0);
+         check("Hamlib: the rig's modes and range",
+               p.radio && p.radio->caps.modes == std::vector<Mode>({Mode::LSB, Mode::USB, Mode::CW, Mode::DIGI})
+                   && p.radio->caps.freq_hi == 54'000'000);
+     }},
+    {1200, [](Panel &p) {
+         check("Hamlib: streaming", p.radio && p.radio->streaming);
+         check("Hamlib: the panel starts where the rig is", vfo_freq(p) == 7'030'000 && p.vfo_mode() == Mode::CW);
+         check("Hamlib: nothing was sent to the rig for that", far_rig.f == 7'030'000 && far_rig.m == Mode::CW);
+         check("Hamlib: the S-meter is the rig's (S9 - 12 dB)", std::fabs(p.now.dbm - (-73.0 - 12.0)) < 0.6);
+         check("Hamlib: no FM or AM key, no RF or PWR knob",
+               !gtk_widget_get_visible(p.mode_key(Mode::FM).button)
+                   && !gtk_widget_get_visible(p.sliders["rf_gain"]) && !gtk_widget_get_visible(p.sliders["power"]));
+         check("Hamlib: the rig's audio settings are offered",
+               (p.show_audio_settings(), p.settings_win != nullptr));
+         if (p.settings_win)
+             gtk_window_destroy(GTK_WINDOW(p.settings_win));
+         p.select_band("20");
+         p.set_mode(Mode::DIGI);
+     }},
+    {700, [](Panel &p) {
+         check("Hamlib: tuned at the panel, the rig follows",
+               far_rig.f == vfo_freq(p) && vfo_freq(p) > 14'000'000 && far_rig.m == Mode::DIGI);
+         far_rig.f = 14'033'000;                // the rig's own knob
+         far_rig.m = Mode::CW;
+         far_rig.db = 20.0;
+     }},
+    {1200, [](Panel &p) {
+         check("Hamlib: tuned at the rig, the panel follows", vfo_freq(p) == 14'033'000 && p.vfo_mode() == Mode::CW);
+         check("Hamlib: S9 + 20 dB", std::fabs(p.now.dbm - (-73.0 + 20.0)) < 0.6);
+         p.other_vfo()["freq"] = int64_t(14'035'000);
+         p.toggle_split();
+     }},
+    {500, [](Panel &p) {
+         check("Hamlib: split, the rig transmits on the other VFO's frequency", far_rig.sp && far_rig.tf == 14'035'000);
+         p.toggle_split();
+         p.set_tx(true);
+     }},
+    {500, [](Panel &p) {
+         check("Hamlib: TRANSMIT keys the rig", p.tx_on && far_rig.tx);
+         check("Hamlib: split off again", !far_rig.sp);
+         p.set_tx(false);
+     }},
+    {500, [](Panel &p) {
+         check("Hamlib: and unkeys it", !far_rig.tx);
+         far_rig.tx = true;                     // the rig's own PTT
+     }},
+    {700, [](Panel &p) {
+         check("Hamlib: keyed at the rig, the panel shows transmit", p.ext_tx && !p.tx_on);
+         far_rig.tx = false;
+         p.set_tx(true);
+     }},
+    {600, [](Panel &p) {
+         check("Hamlib: transmitting again", far_rig.tx);
+         p.disconnect();                        // while transmitting
+         far_rig.thread.join();
+         check("Hamlib: disconnecting leaves the rig receiving", !far_rig.tx);
          gtk_window_close(GTK_WINDOW(p.win));
      }},
 };
@@ -884,6 +1054,10 @@ void activate(GtkApplication *app, gpointer data)
     args.rate = 192000;
     args.audio_sink = "fakesink";
     args.rigctld_port = rigctld_port = free_tcp_port();
+    do
+        flrig_port = free_tcp_port();
+    while (flrig_port == rigctld_port);
+    args.flrig_port = flrig_port;
     r->panel = std::make_unique<Panel>(app, args);
     gtk_window_present(GTK_WINDOW(r->panel->win));
     g_timeout_add(guint(STEPS[0].wait_ms), advance, r);

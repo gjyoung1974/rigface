@@ -1,5 +1,6 @@
-// rigctl::Server: the rigctld protocol on a TCP port, in the GLib main loop,
-// so that every command runs on the GTK thread like the panel's own controls.
+// rigctl::Server: the rigctld protocol, or flrig's, on a TCP port, in the GLib
+// main loop, so that every command runs on the GTK thread like the panel's own
+// controls.
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -19,10 +20,10 @@ struct Server::Client {
     Server *server;
     GSocketConnection *conn;
     GSource *source = nullptr;
-    Session session;
+    std::unique_ptr<Conn> session;
 
-    Client(Server *s, GSocketConnection *c) : server(s), conn(G_SOCKET_CONNECTION(g_object_ref(c))),
-                                              session(s->rig_)
+    Client(Server *s, GSocketConnection *c, std::unique_ptr<Conn> proto)
+        : server(s), conn(G_SOCKET_CONNECTION(g_object_ref(c))), session(std::move(proto))
     {
     }
     ~Client()
@@ -49,7 +50,7 @@ struct Server::Client {
         }
         if (n == 0)
             return false;
-        const std::string reply = session.feed(std::string(buf, size_t(n)));
+        const std::string reply = session->feed(std::string(buf, size_t(n)));
         // Replies are short; a client that lets them fill the socket's buffer is not reading.
         for (size_t at = 0; at < reply.size();) {
             const gssize sent = g_socket_send(sock, reply.data() + at, reply.size() - at, nullptr, &err);
@@ -60,7 +61,7 @@ struct Server::Client {
             }
             at += size_t(sent);
         }
-        return !session.quit();
+        return !session->quit();
     }
 };
 
@@ -77,7 +78,7 @@ gboolean on_readable(GSocket *, GIOCondition, gpointer data)
 
 }  // namespace
 
-Server::Server(Rig &rig) : rig_(rig) {}
+Server::Server(Make make) : make_(std::move(make)) {}
 
 Server::~Server()
 {
@@ -132,7 +133,7 @@ void Server::start(const std::string &address, int port)
     }
     auto incoming = +[](GSocketService *, GSocketConnection *conn, GObject *, gpointer self) -> gboolean {
         auto *s = static_cast<Server *>(self);
-        auto c = std::make_unique<Client>(s, conn);
+        auto c = std::make_unique<Client>(s, conn, s->make_());
         GSocket *sock = g_socket_connection_get_socket(conn);
         g_socket_set_blocking(sock, FALSE);
         g_socket_set_option(sock, IPPROTO_TCP, TCP_NODELAY, 1, nullptr);

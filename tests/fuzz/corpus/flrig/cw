@@ -1,0 +1,30 @@
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 180
+
+<?xml version="1.0"?>
+<?clientid="hamlib(1234)"?>
+<methodCall><methodName>rig.cwio_set_wpm</methodName>
+<params><param><value><i4>25</i4></value></param></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 193
+
+<?xml version="1.0"?>
+<?clientid="hamlib(1234)"?>
+<methodCall><methodName>rig.cwio_text</methodName>
+<params><param><value>[CQ CQ DE W1AW &lt;AR&gt; ]</value></param></params></methodCall>
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 176
+
+<?xml version="1.0"?>
+<?clientid="hamlib(1234)"?>
+<methodCall><methodName>rig.cwio_send</methodName>
+<params><param><value><i4>0</i4></value></param></params></methodCall>

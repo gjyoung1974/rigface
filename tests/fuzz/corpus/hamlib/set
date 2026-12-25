@@ -1,0 +1,10 @@
+CHKVFO 1
+get_info:
+Info: Nothing much (dummy)
+RPRT 0
+set_freq: 7074000
+RPRT 0
+set_mode: USB -1
+RPRT -1
+set_mode: USB 0
+RPRT 0

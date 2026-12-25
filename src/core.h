@@ -42,6 +42,7 @@ struct Args {
     int rate = 0;                          // --rate
     std::string audio_sink;                // --audio-sink GST
     std::optional<int> rigctld_port;       // --rigctld-port N; 0: off
+    std::optional<int> flrig_port;         // --flrig-port N; 0: off
 };
 
 constexpr double S9_DBM = -73.0;           // S9 on HF: 50 uV into 50 ohms
@@ -326,6 +327,7 @@ public:
     // ---- speaker and microphone (audio_sink / audio_source)
     /// Store them and reopen the speaker and microphone with them.
     void apply_audio_settings(const std::string &sink, const std::string &source);
+    void apply_hamlib_audio(const std::string &in, const std::string &out);
     /// Sound devices of the panel's own for WSJT-X and the like (digi_audio; Linux
     /// with PipeWire): "Rigface receive" to record from, which carries the
     /// received audio at a fixed level beside the speaker, and "Rigface transmit"
@@ -386,6 +388,13 @@ public:
     /// (Re)start the server as the settings say; text for the status line if it failed.
     std::string start_rigctld();
     std::unique_ptr<rigctl::Server> rigctld;
+    /// The same for flrig's XML-RPC protocol (flrig_port; on rigctld_address),
+    /// for fldigi and whatever else would talk to flrig.
+    std::string start_flrig();
+    std::unique_ptr<rigctl::Server> flrig_server;
+    /// The port each is to listen on; 0: off.
+    int rigctld_port() const;
+    int flrig_port() const;
 
     // ---- state
     Json &vfo() { return cfg["vfo"][size_t(cfg["cur"].integer())]; }
@@ -525,7 +534,7 @@ private:
 
     std::mutex radio_lock_;                // `radio`, for the microphone thread
     std::mutex audio_lock_;                // `audio`, for the DSP thread
-    std::unique_ptr<rigctl::Rig> rig_link_;   // what rigctld clients operate
+    std::unique_ptr<rigctl::Rig> rig_link_;   // what rigctld and flrig clients operate
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);   // for idle callbacks
 };
 

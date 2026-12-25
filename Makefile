@@ -3,11 +3,11 @@
 #   make            build everything that can be built (see below)
 #   make sim        build/rigface-sim   the simulated radio; no dependencies
 #   make gui        build/rigface       the front panel; needs GTK 4 and GStreamer
-#   make test       the rigctld, DSP, keyer, QMX CAT and spot tests, and that the shared
+#   make test       the rigctld, flrig, Hamlib client, DSP, keyer, QMX CAT and spot tests, and that the shared
 #                   operating logic builds without GTK; no display or packages needed
 #   make check      that, then the front panel's smoke test (needs a display)
 #   make sanitize   make test again, built with the address and undefined-behaviour sanitizers
-#   make fuzz       the parsers of untrusted input (rigctld port, DX cluster, POTA feed, QMX
+#   make fuzz       the parsers of untrusted input (rigctld and flrig ports, DX cluster, POTA feed, QMX
 #                   replies, JSON) fed mutated input under the sanitizers; see tests/fuzz/
 #   make hwtest     build/hw_qmx, which tests a real QMX and TRANSMITS (see tests/hw_qmx.cpp)
 #   make install    into PREFIX (/usr/local), or DESTDIR/PREFIX for packaging
@@ -176,6 +176,14 @@ $(BUILD)/smoke_gui.o: tests/smoke_gui.cpp | $(BUILD) $(BUILD)/style_css.h
 $(BUILD)/test_rigctl$(EXE): tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp src/rigctl.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_rigctl.cpp src/rigctl.cpp src/radio.cpp
 
+# flrig's XML-RPC protocol alone, likewise.
+$(BUILD)/test_flrig$(EXE): tests/test_flrig.cpp src/flrig.cpp src/rigctl.cpp src/radio.cpp src/flrig.h src/rigctl.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_flrig.cpp src/flrig.cpp src/rigctl.cpp src/radio.cpp
+
+# The Hamlib backend's rigctld client, against the server above and the panel's receiver.
+$(BUILD)/test_hamlib$(EXE): tests/test_hamlib.cpp src/hamlib_ctl.cpp src/rigctl.cpp src/dsp.cpp src/radio.cpp src/hamlib_ctl.h src/rigctl.h src/dsp.h src/radio.h | $(BUILD)
+	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_hamlib.cpp src/hamlib_ctl.cpp src/rigctl.cpp src/dsp.cpp src/radio.cpp -lm
+
 # The noise blanker, noise reduction and transmit DSP alone, likewise.
 $(BUILD)/test_dsp$(EXE): tests/test_dsp.cpp src/dsp.cpp src/radio.cpp src/dsp.h src/radio.h | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -Isrc -o $@ tests/test_dsp.cpp src/dsp.cpp src/radio.cpp -lm
@@ -198,9 +206,11 @@ $(BUILD)/core_portable.stamp: src/core.cpp $(wildcard src/*.h) | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CPPFLAGS) -Isrc -fsyntax-only src/core.cpp
 	@touch $@
 
-TESTS := $(patsubst %,$(BUILD)/test_%$(EXE),rigctl dsp keyer qmx spots)
+TESTS := $(patsubst %,$(BUILD)/test_%$(EXE),rigctl flrig hamlib dsp keyer qmx spots)
 test: $(BUILD)/core_portable.stamp $(TESTS)
 	$(RUN) $(BUILD)/test_rigctl$(EXE)
+	$(RUN) $(BUILD)/test_flrig$(EXE)
+	$(RUN) $(BUILD)/test_hamlib$(EXE)
 	$(RUN) $(BUILD)/test_dsp$(EXE)
 	$(RUN) $(BUILD)/test_keyer$(EXE)
 	$(RUN) $(BUILD)/test_qmx$(EXE)
@@ -220,10 +230,12 @@ sanitize:
 # One harness for each kind of input that comes from outside the program
 # (tests/fuzz/fuzz_<name>.cpp), with the sources it needs.
 FUZZ_rigctl  := src/rigctl.cpp src/radio.cpp
+FUZZ_flrig   := src/flrig.cpp src/rigctl.cpp src/radio.cpp
+FUZZ_hamlib  := src/hamlib_ctl.cpp src/radio.cpp
 FUZZ_json    := src/json.cpp
 FUZZ_spots   := src/spots.cpp src/json.cpp src/radio.cpp
 FUZZ_qmx_cat := src/qmx_cat.cpp
-FUZZ_NAMES   := rigctl json spots qmx_cat
+FUZZ_NAMES   := rigctl flrig hamlib json spots qmx_cat
 FUZZ_BINS    := $(FUZZ_NAMES:%=$(BUILD)/fuzz/fuzz_%)
 
 # standalone: tests/fuzz/standalone.cpp replays the corpus and mutates it at

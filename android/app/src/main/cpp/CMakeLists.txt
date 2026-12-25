@@ -13,6 +13,9 @@ add_library(rigface SHARED
     # shared: everything in src/ that needs neither GTK, GStreamer nor GIO
     ${CORE}/core.cpp
     ${CORE}/dsp.cpp
+    ${CORE}/flrig.cpp
+    ${CORE}/hamlib.cpp
+    ${CORE}/hamlib_ctl.cpp
     ${CORE}/json.cpp
     ${CORE}/keyer.cpp
     ${CORE}/protocol.cpp

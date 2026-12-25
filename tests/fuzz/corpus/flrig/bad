@@ -1,0 +1,11 @@
+GET / HTTP/1.1
+
+POST /RPC2 HTTP/1.1
+User-Agent: XMLRPC++ 0.8
+Host: 127.0.0.1:12345
+Content-type: text/xml
+Content-length: 5
+
+helloPOST /RPC2 HTTP/1.0
+Content-length: 99999999
+
