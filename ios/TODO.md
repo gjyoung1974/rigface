@@ -86,6 +86,14 @@ On the desktop, not on the iPad.
 - [ ] **A CW key or paddle.** The desktop reads one from a serial adapter,
       which iPadOS does not have: it needs another way in (a second driver, a
       Bluetooth or MIDI key, or the QMX's own key jack only).
+- [ ] **Squelch, second receiver, RIT/XIT, compressor, transmit bandwidth,
+      voice message.** All in the shared core (`cycle_squelch`, `toggle_sub`,
+      `toggle_rit`, `toggle_xit`, `set_rit`, `cycle_comp`, `cycle_tx_band`,
+      `voice_record`, `voice_play`, `cycle_voice_repeat`) with their state in
+      `display`; there are no keys or badges for them here, and the settings
+      stay at their defaults (off). The second receiver's left and right
+      ears are not separated here (`ear_sink` in `src/audio.h` does nothing
+      off the desktop): that needs a stereo output in this app's audio code.
 - [ ] **Sample rate** for HPSDR radios (the desktop's `--rate`); SPAN cycles
       what the radio offers, but there is no setting in the RADIO sheet.
 - [ ] **A QMX demo.** The demo is the HPSDR one; the desktop's simulated QMX

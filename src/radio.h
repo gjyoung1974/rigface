@@ -59,6 +59,9 @@ struct Caps {
     bool has_drive;                // TX power is set from here
     double max_power;              // watts at full scale if power is measured, else 0
     double smeter_cal;             // dBm at ADC full scale with 0 dB RF gain
+    /// The transmit signal is made by this program, and sent on a frequency
+    /// of its own (HPSDR): the speech compressor, the transmit band and XIT.
+    bool tx_dsp = false;
 
     bool has_mode(Mode m) const;
 };
@@ -119,6 +122,9 @@ public:
     virtual double mic_gain() const = 0;
     virtual void set_mic_gain(double gain) = 0;
     virtual void set_rate(int rate) = 0;
+    /// The speech compressor's level (0: off, 1..3) and the transmitted audio
+    /// band (dsp::Transmitter::TX_BANDS), for a radio with caps.tx_dsp.
+    virtual void set_tx_audio(int /*comp*/, int /*band*/) {}
 
     // ---- status
     std::atomic<bool> streaming{false};

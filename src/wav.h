@@ -102,4 +102,66 @@ private:
     std::atomic<bool> failed_{false};
 };
 
+/// A WAV file's sound as one channel of samples in -1..1 (the channels of a
+/// stereo file averaged), and its sample rate. 16-bit PCM only, at most
+/// max_seconds of it. False if the file is not there or is not that.
+inline bool read_wav(const std::string &path, std::vector<float> &out, int &rate, double max_seconds = 120.0)
+{
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    auto le = [](const unsigned char *p, int n) {
+        uint32_t v = 0;
+        for (int i = 0; i < n; ++i)
+            v |= uint32_t(p[i]) << (8 * i);
+        return v;
+    };
+    unsigned char h[12];
+    bool ok = std::fread(h, 1, 12, f) == 12 && std::equal(h, h + 4, "RIFF") && std::equal(h + 8, h + 12, "WAVE");
+    int channels = 0;
+    rate = 0;
+    out.clear();
+    while (ok) {                           // chunk by chunk, to the data
+        unsigned char c[8];
+        if (std::fread(c, 1, 8, f) != 8) {
+            ok = false;
+            break;
+        }
+        const uint32_t size = le(c + 4, 4);
+        if (std::equal(c, c + 4, "fmt ")) {
+            unsigned char fmt[16];
+            if (size < 16 || std::fread(fmt, 1, 16, f) != 16 || le(fmt, 2) != 1 || le(fmt + 14, 2) != 16) {
+                ok = false;                // not plain 16-bit PCM
+                break;
+            }
+            channels = int(le(fmt + 2, 2));
+            rate = int(le(fmt + 4, 4));
+            if (channels < 1 || channels > 2 || rate < 8000 || rate > 192000
+                || std::fseek(f, long(size - 16 + (size & 1)), SEEK_CUR) != 0)
+                ok = false;
+        } else if (std::equal(c, c + 4, "data")) {
+            if (!channels) {
+                ok = false;
+                break;
+            }
+            const size_t frames = std::min<uint64_t>(size / (2u * unsigned(channels)),
+                                                     uint64_t(max_seconds * rate));
+            std::vector<unsigned char> raw(frames * 2 * size_t(channels));
+            const size_t got = std::fread(raw.data(), 2 * size_t(channels), frames, f);
+            out.resize(got);
+            for (size_t i = 0; i < got; ++i) {
+                long sum = 0;
+                for (int ch = 0; ch < channels; ++ch)
+                    sum += int16_t(le(raw.data() + (i * size_t(channels) + size_t(ch)) * 2, 2));
+                out[i] = float(sum) / float(channels) / 32768.0f;
+            }
+            break;
+        } else if (std::fseek(f, long(size + (size & 1)), SEEK_CUR) != 0) {
+            ok = false;
+        }
+    }
+    std::fclose(f);
+    return ok && rate > 0 && !out.empty();
+}
+
 }  // namespace rigface

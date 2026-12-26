@@ -53,13 +53,14 @@ struct Rig {
     virtual bool set_other_mode(Mode) { return false; }
     /// The widths of a mode's filters, Hz, in the order of their keys.
     virtual std::vector<int> filters(Mode) { return {}; }
-    /// A level by Hamlib's name, in Hamlib's units: AF, RF, RFPOWER, NR, NB
-    /// and RFPOWER_METER 0..1; CWPITCH Hz; KEYSPD WPM; AGC one of AGC_*
+    /// A level by Hamlib's name, in Hamlib's units: AF, RF, RFPOWER, NR, NB,
+    /// SQL, COMP and RFPOWER_METER 0..1; CWPITCH Hz; KEYSPD WPM; AGC one of AGC_*
     /// below; SWR; RFPOWER_METER_WATTS. Nothing: this rig has no such level.
     virtual std::optional<double> level(const std::string &) { return std::nullopt; }
     /// False if the level cannot be set, or not to that. The meters never are.
     virtual bool set_level(const std::string &, double) { return false; }
-    /// A function that is on or off, by Hamlib's name: NB, NR, ANF, APF.
+    /// A function that is on or off, by Hamlib's name: NB, NR, ANF, APF, COMP,
+    /// RIT, XIT.
     virtual std::optional<bool> func(const std::string &) { return std::nullopt; }
     virtual bool set_func(const std::string &, bool) { return false; }
     /// CPY (the other VFO becomes this one), XCHG and TOGGLE (the other VFO),
@@ -70,6 +71,14 @@ struct Rig {
     virtual int step() { return 0; }                   // tuning step, Hz; 0: not known
     virtual bool set_step(int) { return false; }
     virtual int rit() { return 0; }                    // Hz; 0 while it is off
+    /// RIT and XIT, Hz either way: on at that offset, or off with 0. False
+    /// if this rig has none to set, or not that far (max_rit(), max_xit():
+    /// the furthest each goes, 0 if it cannot be set).
+    virtual bool set_rit(int) { return false; }
+    virtual int xit() { return 0; }
+    virtual bool set_xit(int) { return false; }
+    virtual int max_rit() { return 0; }
+    virtual int max_xit() { return 0; }
     /// Send text in Morse with the rig's keyer, after what it is sending.
     virtual bool send_morse(const std::string &) { return false; }
     virtual bool stop_morse() { return false; }

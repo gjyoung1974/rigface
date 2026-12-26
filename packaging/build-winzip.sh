@@ -38,8 +38,9 @@ mkdir -p "$OUT/lib/gstreamer-1.0" "$OUT/lib/gio/modules" "$OUT/lib/gdk-pixbuf-2.
 cp "$BUILD/rigface.exe" "$BUILD/rigface-sim.exe" "$OUT/"
 
 # What rigface's pipelines and device lists use (as packaging/macbundle.py):
-# wasapi2 is the sound devices, udp the simulated QMX's I/Q.
-for p in coreelements app audioconvert audioresample autodetect wasapi2 udp; do
+# wasapi2 is the sound devices, udp the simulated QMX's I/Q, audiofx the
+# panning that puts SUB RX in one ear.
+for p in coreelements app audioconvert audioresample audiofx autodetect wasapi2 udp; do
     cp "$PREFIX/lib/gstreamer-1.0/libgst$p.dll" "$OUT/lib/gstreamer-1.0/" \
         || { echo "GStreamer plugin $p is not installed" >&2; exit 1; }
 done

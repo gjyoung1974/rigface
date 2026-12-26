@@ -47,6 +47,11 @@ struct Args {
 
 constexpr double S9_DBM = -73.0;           // S9 on HF: 50 uV into 50 ohms
 constexpr int CW_MEMORIES = 8;             // F1..F8
+constexpr int RIT_MAX = 9990;              // Hz either way, for RIT and XIT
+constexpr double VOICE_MAX = 60.0;         // seconds of voice message
+/// The voice message: nothing doing; being recorded; being sent; sent, and
+/// waiting to be sent again.
+enum { VOICE_IDLE, VOICE_REC, VOICE_PLAY, VOICE_WAIT };
 
 /// What the QMX settings window edits; stored in the settings file as qmx_*
 /// keys, and the CW key as keyer_* (it keys only a QMX for now).
@@ -151,6 +156,20 @@ struct Display {
     bool tx_here = false;                  // ... keyed from this panel
     int tx_key = 0;                        // the lit key: 0 none, 1 TRANSMIT, 2 TUNE
     std::string spot = "ZERO-BEAT";        // what the SPOT key says
+    int squelch = 0;                       // 0: off, else level 1..3 ...
+    bool squelch_live = false;             // ... and in effect (not in DIGI)
+    bool sub = false;                      // the second receiver, on the other VFO: asked for ...
+    bool sub_live = false;                 // ... and heard: that VFO is inside the I/Q
+    bool can_rit = false;                  // this radio's receiver can be moved off the dial
+    int rit = 0;                           // the offset RIT and XIT share, Hz
+    bool rit_on = false, xit_on = false;
+    int rx_shift = 0;                      // Hz the receiver is off the dial now (RIT): the passband's place
+    bool tx_dsp = false;                   // the radio has COMP, TX BW and XIT (Caps::tx_dsp)
+    int comp = 0;                          // speech compressor: 0 off, else level 1..3 ...
+    bool comp_live = false;                // ... and in effect (SSB)
+    int tx_band = 1;                       // dsp::Transmitter::TX_BANDS
+    int voice = VOICE_IDLE;                // the voice message
+    int voice_repeat = 0;                  // seconds of listening before it is sent again; 0: once
 };
 
 /// The TX meter for a transmit signal made here (HPSDR).
@@ -170,6 +189,7 @@ struct Readings {
     bool swr_locked = false;               // the QMX's SWR protection has tripped
     std::optional<int> rit;                // the QMX's RIT, Hz, while it is on
     bool ovf = false;                      // ADC overflow
+    bool squelched = false;                // the squelch is on and closed
 };
 
 /// The operating logic. Everything here belongs to the front end's main
@@ -241,6 +261,28 @@ public:
     /// memories. Not for a key plugged into the radio, which only the radio hears.
     void set_sidetone(int level);
     int sidetone();
+    /// Squelch: off, or the audio cut until something is 5, 10 or 16 dB over
+    /// the band's noise in the passband (levels 1..3). The noise is measured
+    /// across the whole scope, so it follows the band and the RF gain.
+    void cycle_squelch();
+    void set_squelch(int level);
+    /// The second receiver: the other VFO as well as this one, from the same
+    /// I/Q, this one in the left ear and that one in the right. In split
+    /// that is your own transmit frequency. Heard while the other VFO is
+    /// inside the scope's span; not while transmitting.
+    void toggle_sub();
+    /// RIT moves the receiver off the dial, XIT the transmitter (radios with
+    /// Caps::tx_dsp), both by the one offset, up to RIT_MAX Hz either way.
+    void toggle_rit();
+    void toggle_xit();
+    void set_rit(int hz);
+    void set_rit_on(bool on);
+    void set_xit_on(bool on);
+    /// Speech compressor (0 off, 1..3) and transmitted audio band, for SSB
+    /// on a radio with Caps::tx_dsp.
+    void cycle_comp();
+    void set_comp(int level);
+    void cycle_tx_band();
     /// Scope floor: AUTO follows the noise, HOLD keeps it where it is.
     void toggle_floor();
     /// A knob: "af" (0..100), "rf_gain" (dB, remembered for the band) or
@@ -354,6 +396,24 @@ public:
     /// The file being written, or the last one written.
     std::string recording_path;
 
+    // ---- the voice message: recorded from the microphone, sent with a key
+    /// Start recording the message from the microphone (not on the air), or
+    /// finish it: kept as voice.wav beside the settings file, at most
+    /// VOICE_MAX seconds. A WAV file put there by hand does as well.
+    void voice_record();
+    /// Send the message, in a voice mode: transmit, the message in place of
+    /// the microphone, receive. With voice_repeat, again after that many
+    /// seconds of listening, until this, TRANSMIT or Escape. While it is
+    /// being sent or waiting: stop.
+    void voice_play();
+    void voice_stop();
+    void cycle_voice_repeat();
+    /// The message's length, or how long the recording has run.
+    double voice_seconds() const;
+    std::string voice_path() const;
+    /// Read voice.wav (again): at the start, and after one was put there by hand.
+    void voice_load();
+
     // ---- spots: POTA and a DX cluster, flags on the scope
     /// (Re)start the feeds as the settings say (spots_pota, spots_cluster).
     void start_spots();
@@ -429,6 +489,8 @@ public:
     Readings now;
 
     dsp::Receiver rx;
+    dsp::Receiver sub_rx;                  // the second receiver (toggle_sub)
+    std::unique_ptr<AudioOut> sub_out_;    // its ear, while it is asked for; under audio_lock_
     std::unique_ptr<AudioOut> audio;       // replaced only under audio_lock_
     std::unique_ptr<MicIn> mic;
     std::unique_ptr<AudioOut> digi_out_;   // "Rigface receive"; replaced only under audio_lock_
@@ -491,6 +553,14 @@ private:
     void on_mic(const float *samples, size_t n);               // audio thread
     void stop_sim();
     void open_audio();
+    void open_speaker(const std::string &sink);    // `audio` and sub_out_
+    bool has_iq() const;                   // the receiver here works from the radio's I/Q
+    void voice_end_record();
+    bool voice_begin();
+    void voice_halt();                     // the sending thread, stopped and joined
+    void voice_done(int gen);
+    void voice_loop(std::shared_ptr<Radio> r, std::shared_ptr<const std::vector<float>> msg,
+                    int gen);                                  // its own thread
     void start_digi_audio();
     void stop_digi_audio();
     void open_tone();                      // tone_out_, as the settings say
@@ -513,6 +583,18 @@ private:
     double conn_t_ = 0.0;
     bool tune_key_ = false;                // transmitting from the TUNE key
     std::optional<std::tuple<Mode, double, double>> dsp_key_;
+    std::optional<std::tuple<Mode, double, double>> sub_key_;
+    std::atomic<bool> sub_on_{false};      // the second receiver is to be run (DSP thread)
+    double noise_hz_ = NAN;                // the band's noise, dBFS in 1 Hz, for the squelch
+    mutable std::mutex voice_lock_;
+    std::shared_ptr<const std::vector<float>> voice_;      // the message; under voice_lock_
+    std::vector<float> voice_rec_;         // being recorded; under voice_lock_
+    std::atomic<size_t> voice_len_{0}, voice_rec_n_{0};    // their lengths, samples
+    std::atomic<int> voice_state_{VOICE_IDLE};
+    std::atomic<bool> voice_stop_{false};
+    std::thread voice_thread_;
+    int voice_gen_ = 0;                    // which sending a voice_done() is the end of
+    double voice_next_ = 0.0;              // when it is sent again
     int sim_fd_ = -1;                      // the simulator's standard output, if piped
     std::thread sim_thread_;               // the simulator, where it is a thread instead
     std::atomic<bool> sim_stop_{false};

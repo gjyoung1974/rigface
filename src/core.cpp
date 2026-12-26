@@ -148,7 +148,8 @@ const char *const DEFAULTS = R"({
  "qmx_port": "", "rigctld_port": 4532, "rigctld_address": "127.0.0.1", "flrig_port": 12345,
  "split": false, "nb": 0, "nr": 0, "pb": {}, "peak": true, "avg": 1,
  "anf": false, "apf": 0, "cw_pitch": 600, "floor_auto": true, "zoom": 1, "wf_sens": 1,
- "rec_dir": "",
+ "rec_dir": "", "squelch": 0, "sub_rx": false, "rit": 0, "rit_on": false, "xit_on": false,
+ "comp": 0, "tx_bw": 1, "voice_repeat": 0,
  "keyer_port": "", "keyer_mode": "iambic_b", "keyer_wpm": 20, "keyer_swap": false,
  "cw_call": "", "cw_mem_radio": false, "band_rf": {}, "xvtr": [],
  "spots_pota": false, "spots_cluster": "", "spots_call": "", "spots_age": 15,
@@ -158,6 +159,11 @@ const char *const DEFAULTS = R"({
 })";
 
 const int CW_SPEEDS[] = {12, 15, 18, 20, 22, 25, 28, 30, 35};
+
+/// Squelch levels 1..3: dB over the band's noise in the passband.
+const double SQUELCH_DB[] = {0, 5, 10, 16};
+/// Seconds of listening before the voice message is sent again; 0: once.
+const int VOICE_REPEATS[] = {0, 3, 5, 8, 12, 20, 30};
 
 // The CW sidetone is written TONE_LEAD ahead of the clock, TONE_BLOCK at a
 // time, so a key's change is heard that much later (and what the sound system
@@ -663,6 +669,10 @@ struct PanelRig : rigctl::Rig {
             return stage(p.cfg["nr"]);
         if (name == "NB")
             return stage(p.cfg["nb"]);
+        if (name == "SQL" && p.has_iq())
+            return stage(p.cfg["squelch"]);
+        if (name == "COMP" && c.tx_dsp)
+            return stage(p.cfg["comp"]);
         if (name == "CWPITCH")
             return double(p.display.pitch);
         if (name == "KEYSPD")
@@ -699,6 +709,10 @@ struct PanelRig : rigctl::Rig {
         } else if (name == "NR" || name == "NB") {
             p.cfg[name == "NR" ? "nr" : "nb"] = int(std::lround(v * 3));
             p.apply_all();
+        } else if (name == "SQL" && p.has_iq()) {
+            p.set_squelch(int(std::lround(v * 3)));
+        } else if (name == "COMP" && c.tx_dsp) {
+            p.set_comp(int(std::lround(v * 3)));
         } else if (name == "CWPITCH") {
             if (v < dsp::CW_PITCH_MIN || v > dsp::CW_PITCH_MAX)
                 return false;
@@ -733,6 +747,12 @@ struct PanelRig : rigctl::Rig {
             return p.cfg[name == "NB" ? "nb" : name == "NR" ? "nr" : "apf"].integer() > 0;
         if (name == "ANF")
             return p.cfg["anf"].boolean();
+        if (name == "COMP" && p.caps().tx_dsp)
+            return p.cfg["comp"].integer() > 0;
+        if (name == "RIT" && p.has_iq())
+            return p.cfg["rit_on"].boolean();
+        if (name == "XIT" && p.caps().tx_dsp)
+            return p.cfg["xit_on"].boolean();
         return std::nullopt;
     }
     bool set_func(const std::string &name, bool on) override
@@ -742,10 +762,18 @@ struct PanelRig : rigctl::Rig {
             return false;
         if (*was == on)                    // on already: at the level it has
             return true;
+        if (name == "RIT") {
+            p.set_rit_on(on);
+            return true;
+        }
+        if (name == "XIT") {
+            p.set_xit_on(on);
+            return true;
+        }
         if (name == "ANF")
             p.cfg["anf"] = on;
         else
-            p.cfg[name == "NB" ? "nb" : name == "NR" ? "nr" : "apf"] = on ? 1 : 0;
+            p.cfg[name == "NB" ? "nb" : name == "NR" ? "nr" : name == "COMP" ? "comp" : "apf"] = on ? 1 : 0;
         p.apply_all();
         return true;
     }
@@ -799,7 +827,30 @@ struct PanelRig : rigctl::Rig {
         p.apply_all();
         return true;
     }
-    int rit() override { return p.now.rit.value_or(0); }
+    /// The panel's RIT, or the one a QMX has on at the radio.
+    int rit() override { return p.display.rit_on ? p.display.rit : p.now.rit.value_or(0); }
+    int xit() override { return p.display.xit_on ? p.display.rit : 0; }
+    int max_rit() override { return p.has_iq() ? RIT_MAX : 0; }
+    int max_xit() override { return p.caps().tx_dsp ? RIT_MAX : 0; }
+    /// One offset for both, as on the panel: 0 switches the one named off.
+    bool set_rit(int hz) override
+    {
+        if (!max_rit())
+            return false;
+        if (hz)
+            p.cfg["rit"] = hz;
+        p.set_rit_on(hz != 0);
+        return true;
+    }
+    bool set_xit(int hz) override
+    {
+        if (!max_xit())
+            return false;
+        if (hz)
+            p.cfg["rit"] = hz;
+        p.set_xit_on(hz != 0);
+        return true;
+    }
 
     /// CW text goes to a QMX's own keyer, as the CW memories do.
     bool send_morse(const std::string &text) override
@@ -912,6 +963,7 @@ void PanelCore::start()
         [this](std::vector<spots::Spot> got, bool replace) { on_spots(std::move(got), replace); },
         [this](const std::string &err) { cluster_error = err; });
     start_spots();
+    voice_load();
 
     const std::string saved = cfg["radio"].str();
     if (!args.demo.empty())
@@ -939,6 +991,9 @@ PanelCore::~PanelCore()
     tone_cond_.notify_all();
     if (tone_thread_.joinable())
         tone_thread_.join();
+    voice_stop_ = true;
+    if (voice_thread_.joinable())
+        voice_thread_.join();
 }
 
 // ---- state -> radio / display -------------------------------------------------------
@@ -960,6 +1015,13 @@ Mode PanelCore::vfo_mode()
     return mode_from(vfo()["mode"].str()).value_or(Mode::USB);
 }
 
+/// A rig behind Hamlib sends its audio, not I/Q: nothing here to move the
+/// receiver about in, or to measure the band's noise from.
+bool PanelCore::has_iq() const
+{
+    return std::strcmp(caps().kind, "hamlib") != 0;
+}
+
 /// Fit the panel to the connected radio, then refresh everything.
 void PanelCore::apply_caps()
 {
@@ -967,6 +1029,7 @@ void PanelCore::apply_caps()
     const Caps c = caps();
     const bool is_qmx = std::strcmp(c.kind, "qmx") == 0;
     rx.iq_swap = cfg[is_qmx ? "qmx_iq_swap" : "hpsdr_iq_swap"].boolean();
+    sub_rx.iq_swap = rx.iq_swap.load();
     rx.centre_fill = is_qmx ? qmx::IQ_HOLE : 0;
     for (size_t i = 0; i < 2; ++i) {
         Json &v = cfg["vfo"][i];
@@ -1017,7 +1080,12 @@ void PanelCore::apply_radio()
     if (radio->rx_freq != f)
         levels_.clear();                   // another signal: S-meter calibration starts over
     radio->rx_freq = f;
-    radio->tx_freq = radio_freq(tx_freq());
+    // XIT: the transmitter off the dial (RIT is done here, in the receiver)
+    const bool xit = cfg["xit_on"].boolean() && radio->caps.tx_dsp;
+    radio->tx_freq = radio_freq(tx_freq())
+                     + (xit ? std::clamp<int64_t>(cfg["rit"].integer(), -RIT_MAX, RIT_MAX) : 0);
+    radio->set_tx_audio(int(std::clamp<int64_t>(cfg["comp"].integer(), 0, 3)),
+                        int(std::clamp<int64_t>(cfg["tx_bw"].integer(dsp::Transmitter::TX_BAND_DEFAULT), 0, 2)));
     radio->split = split();
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
@@ -1079,7 +1147,25 @@ void PanelCore::apply_all()
     Display &d = display;
     // A radio with an IF (the QMX) is not tuned to the centre of its I/Q.
     d.offset = radio ? radio->if_offset.load() : 0;
-    rx.offset = d.offset;
+    // RIT: the receiver that far off the dial, as far as the I/Q reaches
+    const bool iq = has_iq();
+    const int span = rate();
+    const int reach = span / 2 - 1000 - int(std::max(std::fabs(lo), std::fabs(hi)));
+    d.can_rit = iq;
+    d.rit = int(std::clamp<int64_t>(cfg["rit"].integer(), -RIT_MAX, RIT_MAX));
+    d.rit_on = cfg["rit_on"].boolean() && iq;
+    d.tx_dsp = caps().tx_dsp;
+    d.xit_on = cfg["xit_on"].boolean() && d.tx_dsp;
+    d.rx_shift = d.rit_on ? std::clamp(d.rit, std::min(0, -reach - d.offset), std::max(0, reach - d.offset)) : 0;
+    rx.offset = d.offset + d.rx_shift;
+    // squelch: not for data modes (a decoder wants the noise too); tick() sets the level
+    d.squelch = int(std::clamp<int64_t>(cfg["squelch"].integer(), 0, 3));
+    d.squelch_live = d.squelch > 0 && mode != Mode::DIGI && iq;
+    d.comp = int(std::clamp<int64_t>(cfg["comp"].integer(), 0, 3));
+    d.comp_live = d.comp > 0 && d.tx_dsp && (mode == Mode::LSB || mode == Mode::USB);
+    d.tx_band = int(std::clamp<int64_t>(cfg["tx_bw"].integer(dsp::Transmitter::TX_BAND_DEFAULT), 0, 2));
+    d.voice = voice_state_;
+    d.voice_repeat = int(std::clamp<int64_t>(cfg["voice_repeat"].integer(), 0, 600));
     d.mode = mode;
     d.lo = lo;
     d.hi = hi;
@@ -1108,7 +1194,7 @@ void PanelCore::apply_all()
     d.tx_here = tx_on;
     d.tx_key = tx_on ? (tune_key_ ? 2 : 1) : 0;
     // the readout shows where the signal goes while transmitting in split
-    d.readout = d.split && d.tx ? d.other_freq : d.freq;
+    d.readout = (d.split && d.tx ? d.other_freq : d.freq) + (d.tx && d.xit_on ? d.rit : 0);
     d.rf_gain = int(cfg["rf_gain"].integer());
     d.xvtr = xvtr_at(d.freq);
     d.peak = cfg["peak"].boolean(true);
@@ -1130,6 +1216,31 @@ void PanelCore::apply_all()
     d.band = band_name(d.freq);
     // the CW memories: the QMX's own keyer, in CW mode only
     d.cw_memories = cw && std::strcmp(caps().kind, "qmx") == 0;
+
+    // The second receiver: the other VFO, out of the same I/Q, while it is in
+    // there (and reached the same way: not across a transverter's edge).
+    const int64_t apart = radio_freq(d.other_freq) - radio_freq(d.freq);
+    const bool same_path = d.other_freq - d.freq == apart;
+    const int64_t sub_off = d.offset + apart;
+    const int sub_reach = span / 2 - 1000 - int(std::max(std::fabs(olo), std::fabs(ohi)));
+    d.sub = cfg["sub_rx"].boolean();
+    d.sub_live = d.sub && radio && iq && same_path && std::llabs(sub_off) <= sub_reach;
+    if (d.sub_live) {
+        const std::tuple<Mode, double, double> sub_key{d.other_mode, olo, ohi};
+        if (sub_key_ != sub_key) {
+            sub_key_ = sub_key;
+            sub_rx.set_mode(d.other_mode, olo, ohi);
+        }
+        sub_rx.agc = rx.agc.load();
+        sub_rx.volume = rx.volume.load();
+        sub_rx.nb = nb;
+        sub_rx.nr = nr;
+        sub_rx.anf = anf;
+        sub_rx.apf = apf;
+        sub_rx.cw_pitch = pitch;
+        sub_rx.offset = double(sub_off);
+    }
+    sub_on_ = d.sub_live;
     show();
 }
 
@@ -1288,6 +1399,71 @@ void PanelCore::toggle_floor()
     apply_all();
 }
 
+void PanelCore::cycle_squelch()
+{
+    set_squelch(int((std::clamp<int64_t>(cfg["squelch"].integer(), 0, 3) + 1) % 4));
+}
+
+void PanelCore::set_squelch(int level)
+{
+    cfg["squelch"] = std::clamp(level, 0, 3);
+    apply_all();
+}
+
+void PanelCore::toggle_sub()
+{
+    if (tx_on)                             // the speaker is opened again: not in the middle of an over
+        return;
+    cfg["sub_rx"] = !cfg["sub_rx"].boolean();
+    open_speaker(speaker_);
+    apply_all();
+}
+
+void PanelCore::toggle_rit()
+{
+    set_rit_on(!cfg["rit_on"].boolean());
+}
+
+void PanelCore::toggle_xit()
+{
+    set_xit_on(!cfg["xit_on"].boolean());
+}
+
+void PanelCore::set_rit_on(bool on)
+{
+    cfg["rit_on"] = on;
+    apply_all();
+}
+
+void PanelCore::set_xit_on(bool on)
+{
+    cfg["xit_on"] = on;
+    apply_all();
+}
+
+void PanelCore::set_rit(int hz)
+{
+    cfg["rit"] = std::clamp(hz, -RIT_MAX, RIT_MAX);
+    apply_all();
+}
+
+void PanelCore::cycle_comp()
+{
+    set_comp(int((std::clamp<int64_t>(cfg["comp"].integer(), 0, 3) + 1) % 4));
+}
+
+void PanelCore::set_comp(int level)
+{
+    cfg["comp"] = std::clamp(level, 0, 3);
+    apply_all();
+}
+
+void PanelCore::cycle_tx_band()
+{
+    cfg["tx_bw"] = int((std::clamp<int64_t>(cfg["tx_bw"].integer(dsp::Transmitter::TX_BAND_DEFAULT), 0, 2) + 1) % 3);
+    apply_all();
+}
+
 void PanelCore::toggle_anf()
 {
     cfg["anf"] = !cfg["anf"].boolean();
@@ -1342,13 +1518,14 @@ std::optional<double> PanelCore::zero_beat(std::optional<double> hz, double tol)
     }
     const int64_t f = vfo()["freq"].integer();
     double lo, hi;                         // where to look, Hz from the I/Q centre
+    const int shift = display.rx_shift;    // RIT: the receiver is that far off the dial
     if (hz) {
         lo = *hz - double(spot_center_) - tol;
         hi = *hz - double(spot_center_) + tol;
     } else {                               // the passband and a quarter of its width either side
         const auto [plo, phi] = passband();
         const double margin = 0.25 * (phi - plo);
-        const double dial = double(f - spot_center_);
+        const double dial = double(f - spot_center_) + shift;
         lo = dial + plo - margin;
         hi = dial + phi + margin;
     }
@@ -1360,7 +1537,7 @@ std::optional<double> PanelCore::zero_beat(std::optional<double> hz, double tol)
         }
         return std::nullopt;
     }
-    const double target = std::round(double(spot_center_) + *at);
+    const double target = std::round(double(spot_center_) + *at) - shift;
     const double moved = target - double(f);
     display.spot = fmt("%+d Hz", int(std::lround(moved)));   // the SPOT key says how far
     set_freq(target);
@@ -1532,6 +1709,14 @@ void PanelCore::set_tx(bool on, bool tune)
         return;
     if (on == tx_on)
         return;
+    // the voice message: TRANSMIT ends its recording, takes over from its
+    // repeats, and stops it being sent
+    if (on && voice_state_ == VOICE_REC)
+        voice_end_record();
+    if (on && voice_state_ == VOICE_WAIT)
+        voice_state_ = VOICE_IDLE;
+    if (!on && voice_state_ == VOICE_PLAY)
+        voice_halt();
     if (on) {
         if (const std::optional<Xvtr> x = xvtr_at(tx_freq()); x && !x->tx) {
             notice = "The " + x->name + " transverter is set to receive only";
@@ -1548,7 +1733,7 @@ void PanelCore::set_tx(bool on, bool tune)
         r->tx_clear();
         r->tx_carrier = carrier;
         r->mox = true;
-        if (!carrier) {
+        if (!carrier && voice_state_ != VOICE_PLAY) {   // the voice message is sent in the microphone's place
             // DIGI transmits what a program plays into "Rigface transmit"
             MicIn *in = digi_mic_ && vfo_mode() == Mode::DIGI ? digi_mic_.get() : mic.get();
             try {
@@ -1641,6 +1826,7 @@ bool PanelCore::press(const std::string &name)
         if (!entry) {
             set_tx(false);
             stop_cw();
+            voice_stop();
         }
         entry.reset();
     } else if (name.size() == 2 && name[0] == 'F' && name[1] >= '1' && name[1] < '1' + CW_MEMORIES) {
@@ -1684,6 +1870,9 @@ void PanelCore::stop_sim()
 void PanelCore::disconnect()
 {
     set_tx(false);
+    if (voice_state_ == VOICE_WAIT)        // no more of them without a radio
+        voice_state_ = VOICE_IDLE;
+    noise_hz_ = NAN;
     std::shared_ptr<Radio> old;
     {
         std::lock_guard<std::mutex> g(radio_lock_);
@@ -2375,17 +2564,9 @@ void PanelCore::open_audio()
                     *e = "fakesink";       // nowhere rather than into the transmitter
             }
         }
+    voice_end_record();                    // the microphone is about to be replaced
+    open_speaker(sink);
     std::unique_ptr<AudioOut> out;
-    try {
-        out = std::make_unique<AudioOut>(sink);
-    } catch (const AudioError &e) {
-        std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
-    }
-    {
-        std::lock_guard<std::mutex> g(audio_lock_);
-        audio.swap(out);
-    }
-    out.reset();                           // the old one, outside the lock
     if (speaker_ != sink || !tone_on_) {   // the sidetone goes where the speaker is
         speaker_ = sink;
         {
@@ -2399,6 +2580,26 @@ void PanelCore::open_audio()
     if (mic)
         mic->stop();
     mic = std::make_unique<MicIn>([this](const float *s, size_t n) { on_mic(s, n); }, source);
+}
+
+/// The speaker: one stream, or with the second receiver on, one for each ear.
+void PanelCore::open_speaker(const std::string &sink)
+{
+    const bool two = cfg["sub_rx"].boolean();
+    std::unique_ptr<AudioOut> out, sub;
+    try {
+        out = std::make_unique<AudioOut>(two ? ear_sink(sink, -1) : sink);
+        if (two)
+            sub = std::make_unique<AudioOut>(ear_sink(sink, 1));
+    } catch (const AudioError &e) {
+        std::fprintf(stderr, "audio output unavailable: %s\n", e.what());
+    }
+    {
+        std::lock_guard<std::mutex> g(audio_lock_);
+        audio.swap(out);
+        sub_out_.swap(sub);
+    }
+    // the old ones go here, outside the lock
 }
 
 void PanelCore::apply_audio_settings(const std::string &sink, const std::string &source)
@@ -2824,6 +3025,234 @@ void PanelCore::follow_band_gain()
     cfg["rf_gain"] = g;
 }
 
+// ---- the voice message --------------------------------------------------------------------
+
+std::string PanelCore::voice_path() const
+{
+    return (std::filesystem::path(config_path()).parent_path() / "voice.wav").string();
+}
+
+double PanelCore::voice_seconds() const
+{
+    return double(voice_state_ == VOICE_REC ? voice_rec_n_.load() : voice_len_.load()) / AUDIO_RATE;
+}
+
+/// The message kept from an earlier session, or a WAV file put in its place.
+void PanelCore::voice_load()
+{
+    std::vector<float> a;
+    int rate_ = 0;
+    if (!read_wav(voice_path(), a, rate_, VOICE_MAX))
+        return;
+    if (rate_ != AUDIO_RATE) {             // another rate: straight lines between its samples
+        std::vector<float> b(size_t(double(a.size()) * AUDIO_RATE / rate_));
+        for (size_t i = 0; i < b.size(); ++i) {
+            const double at = double(i) * rate_ / AUDIO_RATE;
+            const size_t k = std::min(size_t(at), a.size() - 1), k1 = std::min(k + 1, a.size() - 1);
+            b[i] = float(a[k] + (a[k1] - a[k]) * (at - double(k)));
+        }
+        a.swap(b);
+    }
+    std::lock_guard<std::mutex> g(voice_lock_);
+    voice_len_ = a.size();
+    voice_ = std::make_shared<const std::vector<float>>(std::move(a));
+}
+
+void PanelCore::voice_record()
+{
+    if (voice_state_ == VOICE_REC) {
+        voice_end_record();
+        return;
+    }
+    if (tx_on || ext_tx) {
+        notice = "The voice message cannot be recorded while transmitting";
+        notice_until = monotonic() + 4.0;
+        show_status();
+        return;
+    }
+    voice_stop();
+    {
+        std::lock_guard<std::mutex> g(voice_lock_);
+        voice_rec_.clear();
+        voice_rec_n_ = 0;
+    }
+    voice_state_ = VOICE_REC;
+    try {
+        mic->start();
+        notice = "Recording the voice message from the microphone (not on the air): MSG REC again to finish";
+    } catch (const AudioError &e) {
+        voice_state_ = VOICE_IDLE;
+        notice = std::string("The microphone could not be opened: ") + e.what();
+    }
+    notice_until = monotonic() + 6.0;
+    show_status();
+    apply_all();
+}
+
+void PanelCore::voice_end_record()
+{
+    if (voice_state_ != VOICE_REC)
+        return;
+    voice_state_ = VOICE_IDLE;
+    if (mic)
+        mic->stop();
+    std::vector<float> a;
+    {
+        std::lock_guard<std::mutex> g(voice_lock_);
+        a.swap(voice_rec_);
+    }
+    const std::string path = voice_path();
+    if (a.size() < size_t(AUDIO_RATE) / 4) {
+        notice = "Nothing came from the microphone: the voice message is as it was";
+    } else {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        std::filesystem::remove(path, ec);
+        bool saved = false;
+        try {
+            WavWriter file(path, AUDIO_RATE);
+            file.write(a.data(), a.size());
+            saved = !file.failed();
+        } catch (const std::runtime_error &) {
+        }
+        notice = fmt("Voice message recorded, %.1f s%s", double(a.size()) / AUDIO_RATE,
+                     saved ? "" : " (it could not be saved for next time)");
+        std::lock_guard<std::mutex> g(voice_lock_);
+        voice_len_ = a.size();
+        voice_ = std::make_shared<const std::vector<float>>(std::move(a));
+    }
+    notice_until = monotonic() + 5.0;
+    if (!closed_) {
+        show_status();
+        apply_all();
+    }
+}
+
+void PanelCore::voice_play()
+{
+    if (voice_state_ == VOICE_IDLE)
+        voice_begin();
+    else
+        voice_stop();
+}
+
+void PanelCore::voice_stop()
+{
+    if (voice_state_ == VOICE_REC) {
+        voice_end_record();
+        return;
+    }
+    if (voice_state_ == VOICE_PLAY) {
+        set_tx(false);                     // which stops it
+        return;
+    }
+    if (voice_state_ == VOICE_WAIT) {
+        voice_state_ = VOICE_IDLE;
+        if (!closed_)
+            apply_all();
+    }
+}
+
+void PanelCore::cycle_voice_repeat()
+{
+    const int *at = std::find(std::begin(VOICE_REPEATS), std::end(VOICE_REPEATS),
+                              int(cfg["voice_repeat"].integer()));
+    const size_t i = at == std::end(VOICE_REPEATS) ? 0 : size_t(at - std::begin(VOICE_REPEATS));
+    cfg["voice_repeat"] = VOICE_REPEATS[(i + 1) % std::size(VOICE_REPEATS)];
+    if (voice_state_ == VOICE_WAIT)        // the wait under way goes by the new setting
+        voice_state_ = cfg["voice_repeat"].integer() > 0 ? int(VOICE_WAIT) : int(VOICE_IDLE);
+    apply_all();
+}
+
+bool PanelCore::voice_begin()
+{
+    std::shared_ptr<const std::vector<float>> msg;
+    {
+        std::lock_guard<std::mutex> g(voice_lock_);
+        msg = voice_;
+    }
+    const std::shared_ptr<Radio> r = radio;
+    const Mode mode = vfo_mode();
+    std::string why;
+    if (!msg || msg->empty())
+        why = "There is no voice message yet: record one with MSG REC";
+    else if (!(r && r->streaming))
+        why = "No radio to send the voice message with";
+    else if (mode == Mode::CW || mode == Mode::DIGI)
+        why = "The voice message is for the voice modes";
+    else if (tx_on || ext_tx)
+        why = "The voice message cannot start while transmitting";
+    if (!why.empty()) {
+        notice = why;
+        notice_until = monotonic() + 4.0;
+        show_status();
+        return false;
+    }
+    if (voice_thread_.joinable())
+        voice_thread_.join();
+    voice_stop_ = false;
+    voice_state_ = VOICE_PLAY;
+    const int gen = ++voice_gen_;
+    set_tx(true);
+    if (!tx_on) {                          // refused (a receive-only transverter)
+        voice_state_ = VOICE_IDLE;
+        return false;
+    }
+    voice_thread_ = std::thread(&PanelCore::voice_loop, this, r, msg, gen);
+    return true;
+}
+
+void PanelCore::voice_halt()
+{
+    voice_stop_ = true;
+    if (voice_thread_.joinable())
+        voice_thread_.join();
+    ++voice_gen_;                          // a voice_done() still on its way is for nothing now
+    voice_state_ = VOICE_IDLE;
+}
+
+/// The message has been sent (main thread): back to receive, and with
+/// voice_repeat, again after that long.
+void PanelCore::voice_done(int gen)
+{
+    if (gen != voice_gen_ || voice_state_ != VOICE_PLAY)
+        return;
+    const int again = int(std::clamp<int64_t>(cfg["voice_repeat"].integer(), 0, 600));
+    set_tx(false);
+    if (again > 0) {
+        voice_state_ = VOICE_WAIT;
+        voice_next_ = monotonic() + again;
+    }
+    apply_all();
+}
+
+/// Feeds the message to the transmitter as a microphone would, a little
+/// ahead of the clock, then a moment of silence for what the filters and the
+/// radio still hold of it.
+void PanelCore::voice_loop(std::shared_ptr<Radio> r, std::shared_ptr<const std::vector<float>> msg,
+                           int gen)
+{
+    constexpr double LEAD = 0.06;
+    constexpr size_t BLOCK = AUDIO_RATE / 100;
+    const size_t total = msg->size() + size_t(0.15 * AUDIO_RATE);
+    const std::vector<float> quiet(BLOCK, 0.0f);
+    const double t0 = monotonic();
+    const auto nap = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
+    for (size_t pos = 0; pos < total && !voice_stop_; nap()) {
+        const size_t due = std::min(total, size_t((monotonic() - t0 + LEAD) * AUDIO_RATE));
+        while (pos < due) {
+            const bool sound = pos < msg->size();
+            const size_t n = std::min({BLOCK, due - pos, sound ? msg->size() - pos : BLOCK});
+            r->send_mic(sound ? msg->data() + pos : quiet.data(), n);
+            pos += n;
+        }
+    }
+    while (!voice_stop_ && monotonic() < t0 + double(total) / AUDIO_RATE)
+        nap();
+    if (!voice_stop_)
+        idle_([this, gen] { voice_done(gen); });
+}
+
 // ---- recording -------------------------------------------------------------------------
 
 bool PanelCore::start_recording(const std::string &dir)
@@ -2913,10 +3342,21 @@ void PanelCore::dsp_loop()
             item = std::move(q_.front());
             q_.pop_front();
         }
+        std::vector<float> sub;
+        const bool two = sub_on_;
+        if (two)
+            sub = sub_rx.process(item.first, item.second);
         const std::vector<float> out = rx.process(item.first, std::move(item.second));
         std::lock_guard<std::mutex> g(audio_lock_);
         if (audio && !muted && !out.empty())
             audio->write(out.data(), out.size());
+        // the other ear: the second receiver, or while its VFO is out of
+        // reach, this one again
+        if (sub_out_ && !muted) {
+            const std::vector<float> &right = two ? sub : out;
+            if (!right.empty())
+                sub_out_->write(right.data(), right.size());
+        }
         if (digi_out_ && !muted && !rx.line.empty())
             digi_out_->write(rx.line.data(), rx.line.size());
         if (rec_) {                        // silence while transmitting: the times stay true
@@ -2935,7 +3375,14 @@ void PanelCore::on_mic(const float *samples, size_t n)          // GStreamer thr
         std::lock_guard<std::mutex> g(radio_lock_);
         r = radio;
     }
-    if (r && tx_on)
+    if (voice_state_ == VOICE_REC) {       // the voice message, being recorded
+        std::lock_guard<std::mutex> g(voice_lock_);
+        const size_t room = size_t(VOICE_MAX * AUDIO_RATE) - std::min(voice_rec_.size(), size_t(VOICE_MAX * AUDIO_RATE));
+        voice_rec_.insert(voice_rec_.end(), samples, samples + std::min(n, room));
+        voice_rec_n_ = voice_rec_.size();
+        return;
+    }
+    if (r && tx_on && voice_state_ != VOICE_PLAY)
         r->send_mic(samples, n);
 }
 
@@ -2967,6 +3414,11 @@ bool PanelCore::tick()
         if (rx.rate == display.rate) {
             std::vector<float> power = rx.spectrum();
             on_spectrum(power);
+            // the band's noise, for the squelch: not from what the transmitter leaves there
+            if (!display.tx && !muted) {
+                const double hz = dsp::Receiver::noise_dbfs(power, rx.rate, 1.0);
+                noise_hz_ = std::isnan(noise_hz_) ? hz : noise_hz_ + 0.1 * (hz - noise_hz_);
+            }
             // zero-beat's spectrum: start over when the I/Q centre or the span moves
             const int64_t centre = vfo()["freq"].integer() - display.offset;
             if (centre != spot_center_ || rx.rate != spot_rate_ || spot_.size() != power.size()) {
@@ -2999,11 +3451,30 @@ bool PanelCore::tick()
         }
     } else {
         levels_.clear();
+        noise_hz_ = NAN;
         if (tx_on)
             set_tx(false);
     }
+    {
+        // squelch: so far over the noise that a passband of this width holds
+        const bool sq = live && display.squelch_live && !std::isnan(noise_hz_);
+        const auto level = [this](double lo, double hi) {
+            return noise_hz_ + 10.0 * std::log10(std::max(hi - lo, 1.0)) + SQUELCH_DB[display.squelch];
+        };
+        rx.squelch = sq ? level(display.lo, display.hi) : dsp::Receiver::SQUELCH_OFF;
+        sub_rx.squelch = sq ? level(display.other_lo, display.other_hi) : dsp::Receiver::SQUELCH_OFF;
+        now.squelched = sq && rx.squelched;
+    }
     if (tx_on && monotonic() - tx_since > TX_TIMEOUT)
         set_tx(false);
+    // the voice message: a recording at its limit ends; a repeat falls due
+    if (voice_state_ == VOICE_REC && voice_rec_n_ >= size_t(VOICE_MAX * AUDIO_RATE))
+        voice_end_record();
+    if (voice_state_ == VOICE_WAIT && monotonic() >= voice_next_ && !ext_tx) {
+        voice_state_ = VOICE_IDLE;
+        if (!voice_begin())
+            apply_all();                   // it could not be sent: the key goes off
+    }
     if (ticks_ % 300 == 0 && !spot_list.empty())
         refresh_spots();                   // ages move on; old cluster spots go
     const bool slow = ticks_ % 8 == 0;
@@ -3036,6 +3507,7 @@ void PanelCore::shutdown()
 {
     if (closed_)
         return;
+    voice_stop();
     closed_ = true;
     if (rigctld)
         rigctld->stop();
@@ -3056,6 +3528,8 @@ void PanelCore::shutdown()
         std::lock_guard<std::mutex> g(audio_lock_);
         if (audio)
             audio->close();
+        if (sub_out_)
+            sub_out_->close();
     }
     open_tone();                           // closed_: shuts it
     save_config();

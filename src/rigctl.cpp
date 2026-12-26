@@ -29,12 +29,13 @@ struct Setting {
     bool meter = false;                    // read only
 };
 const Setting LEVELS[] = {
-    {"AF", 3, true},        {"RF", 4, true},       {"NR", 8, true},       {"CWPITCH", 11},
-    {"RFPOWER", 12, true},  {"KEYSPD", 14},        {"AGC", 17},           {"SWR", 28, true, true},
+    {"AF", 3, true},        {"RF", 4, true},       {"SQL", 5, true},      {"NR", 8, true},
+    {"CWPITCH", 11},        {"RFPOWER", 12, true}, {"KEYSPD", 14},        {"COMP", 16, true},
+    {"AGC", 17},            {"SWR", 28, true, true},
     {"STRENGTH", 30, false, true},                 {"RFPOWER_METER", 32, true, true},
     {"NB", 38, true},       {"RFPOWER_METER_WATTS", 39, true, true},
 };
-const Setting FUNCS[] = {{"NB", 1}, {"ANF", 8}, {"NR", 9}, {"APF", 11}};
+const Setting FUNCS[] = {{"NB", 1}, {"COMP", 2}, {"ANF", 8}, {"NR", 9}, {"APF", 11}, {"RIT", 24}, {"XIT", 31}};
 /// RIG_OP_*.
 const Setting OPS[] = {{"CPY", 0},     {"XCHG", 1},      {"UP", 5},     {"DOWN", 6},
                        {"BAND_UP", 7}, {"BAND_DOWN", 8}, {"TOGGLE", 12}};
@@ -133,7 +134,8 @@ std::string dump_state(Rig &rig)
             s += buf;
         }
     s += "0 0\n";
-    s += "0\n0\n0\n";                      // max RIT, XIT, IF shift
+    std::snprintf(buf, sizeof buf, "%d\n%d\n0\n", rig.max_rit(), rig.max_xit());
+    s += buf;                              // max RIT, XIT, IF shift
     s += "0\n";                            // announces
     s += "0\n0\n";                         // preamp, attenuator lists
     std::snprintf(buf, sizeof buf, "0x%llx\n0x%llx\n", funcs(rig).second, funcs(rig).second);
@@ -527,14 +529,18 @@ std::string Session::command(const std::string &line)
         } else if (n == "get_rit") {
             values.push_back(std::to_string(rig_.rit()));
         } else if (n == "get_xit") {
-            values.push_back("0");
+            values.push_back(std::to_string(rig_.xit()));
         } else if (n == "set_rit" || n == "set_xit") {
-            // there is none to set; 0 is what they already are
+            // a rig with none to set: 0 is what it already is
+            const bool r = n == "set_rit";
+            const int max = r ? rig_.max_rit() : rig_.max_xit();
             long long hz;
             if (!parse_int(args[0], hz))
                 err = RIG_EINVAL;
-            else if (hz != 0)
-                err = RIG_ENAVAIL;
+            else if (!max)
+                err = hz != 0 ? RIG_ENAVAIL : RIG_OK;
+            else if (hz < -max || hz > max || !(r ? rig_.set_rit(int(hz)) : rig_.set_xit(int(hz))))
+                err = RIG_EINVAL;
         } else if (n == "send_morse") {
             if (!rig_.send_morse(args[0]))
                 err = RIG_ERJCTED;

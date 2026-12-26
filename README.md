@@ -1,7 +1,9 @@
 # Rigface
 
 A Linux, macOS and (new, see [Windows](#windows)) Windows desktop GTK4 GUI for SDR transceivers: big frequency readout,  
-S-meter, spectrum scope with waterfall, band/mode/filter keys.
+S-meter, spectrum scope with waterfall, band/mode/filter keys; a second
+receiver in the other ear, squelch, RIT and XIT, a speech compressor and a
+voice message keyer.
 
 ![Rigface receiving an SSB signal on 40m](docs/screenshot.png)
 Rigface receiving an SSB signal on 40m	
@@ -40,7 +42,11 @@ And, new and so far tried only against Hamlib's dummy rig: **any rig that
 | Enter a frequency | type it and press Enter (`7.1` or `14074` = MHz / kHz) |
 | Band | band keys; each band remembers its last frequency, mode and RF gain |
 | Tune to a spotted station | click its flag along the top of the scope |
-| Filter / AGC / NB / NR / ANF / APF / step / span | FUNC keys cycle through the choices |
+| Filter / AGC / NB / NR / ANF / APF / squelch / step / span | FUNC keys cycle through the choices |
+| Listen to the other VFO as well | SUB RX: this VFO in the left ear, the other in the right |
+| RIT / XIT | RIT and XIT keys switch them; scroll over either for the offset (10 Hz a click), the OFFSET key (CLEAR) puts it back to 0 |
+| Speech compressor, transmit bandwidth (HPSDR) | COMP: off, 1–3; TX BW: NAR, MID, WIDE |
+| Voice message | MSG REC records it from the microphone, MSG SEND transmits it, REPEAT sends it again after a pause |
 | Filter width | drag an edge of the shaded passband on the scope |
 | IF shift | drag the bright strip along the top of the passband; double-click it to restore the preset |
 | Peak hold / trace averaging / noise floor | PEAK, AVG and FLOOR keys |
@@ -50,7 +56,7 @@ And, new and so far tried only against Hamlib's dummy rig: **any rig that
 | Zero-beat a CW signal | SPOT, or click the signal on the scope or waterfall (CW mode) |
 | CW pitch and sidetone frequency | PITCH knob, under TONE while the mode is CW: 300–1000 Hz in 10 Hz steps |
 | Split | SPLIT: receive on this VFO, transmit on the other (A/B swaps them) |
-| Transmit | TRANSMIT toggles; Esc always returns to receive |
+| Transmit | TRANSMIT toggles; Esc always returns to receive (and stops a voice message and its repeats) |
 | CW memory (QMX, CW mode) | F1–F8 or the CW MEM keys (shown in CW mode only); Esc or STOP ends it; WPM sets the speed (scroll for 1 WPM) |
 | Carrier | TUNE, or TRANSMIT in CW mode |
 
@@ -143,6 +149,63 @@ at once; it is for SSB, AM and DIGI (not CW, where the wanted signal is
 itself a steady tone, nor FM). Config keys: `anf`, `apf` (0–3), `cw_pitch`,
 `floor_auto`.
 
+**SQL** cuts the audio until there is something to hear: levels 1–3 open
+for a signal 5, 10 or 16 dB over the band's noise in the passband. The noise
+is measured across the whole scope (as FLOOR AUTO does), so the squelch needs
+no setting up for the band, the filter or the RF gain. It opens before the
+first sound of a signal and stays open 0.6 s after the last, across the gaps
+between words and Morse elements; the **SQL** badge is dim while it is shut.
+A recording and the audio for other programs are cut with it. It is not
+applied in DIGI (a decoder wants the noise too), nor to a rig behind Hamlib.
+Config key: `squelch` (0–3).
+
+**SUB RX** is a second receiver on the other VFO, made from the same I/Q as
+the first: this VFO in the left ear, the other one in the right, each in its
+own mode and filter (in split, both in this VFO's mode, and the right ear is
+your own transmit frequency: the pile-up you are calling into). It is heard
+while the other VFO is inside the scope's span, whatever the zoom: within
+some 90 kHz at 192 kHz; on a QMX, whose dial is 12 kHz from the middle of
+its 48 kHz, about 8 kHz one way and 30 the other. Outside that the **SUB** badge
+goes dim and this receiver plays in both ears. NB, NR, AGC and squelch are
+as set for the first receiver; the S-meter, REC and the audio for other
+programs stay with the first. Each ear is a stream of its own to the sound
+system, so a single speaker plays both. Config key: `sub_rx`.
+
+**RIT** moves the receiver off the dial and leaves the transmitter on it;
+**XIT** moves the transmitter and leaves the receiver. They share one
+offset, up to ±9.99 kHz: scroll over either key to set it; the **OFFSET** key shows it
+and puts it back to 0. With RIT on, the passband on the scope is drawn where the
+receiver is, and SPOT and a click in CW put the signal there. RIT is done in
+the receiver here, so the radio is not retuned and the scope does not move;
+it works on a QMX too (as well as the RIT set on the radio itself, which is
+followed as before). XIT needs a radio whose transmit frequency is set
+apart from its receive one: HPSDR radios. Not for a rig behind Hamlib.
+Config keys: `rit` (Hz), `rit_on`, `xit_on`.
+
+**COMP** (HPSDR, LSB and USB) is a speech compressor of the kind called an
+RF clipper: the voice is turned up 6, 10 or 15 dB past the ALC's limit, the
+envelope of the sideband signal is clipped there, and the transmit filter is
+run once more over the result, which takes off what the clipping put outside
+the band (under −50 dB of the signal, see `tests/test_dsp.cpp`). The peaks
+stay where the ALC had them, so DRV reads the same; the average power, which
+is what gets through noise, goes up by most of those dB. Level 1 is hard to
+hear as processing; 3 is for a pile-up. **TX BW** sets the transmitted audio
+band in SSB: NAR 400–2400 Hz, MID 300–2700 (as before), WIDE 100–3000. Both
+show on the TX monitor. Config keys: `comp` (0–3), `tx_bw` (0–2).
+
+**Voice message.** **MSG REC** records from the microphone, without
+transmitting, until it is pressed again (60 s at most); the key shows how
+long the message is. **MSG SEND** transmits it in LSB, USB, AM or FM in
+place of the microphone, through the same gain, ALC and compressor, and goes
+back to receive; pressed while sending, it stops. With **REPEAT** set (3 to
+30 s) the message goes out again after that long listening, the key reading
+WAITING between: a CQ machine. TRANSMIT, Esc or MSG SEND ends it. The
+message goes wherever the microphone would (on a QMX, into its sound card as
+computer audio), so it is not sent in CW or DIGI. It is kept as `voice.wav`
+beside the settings file, and a 16-bit WAV
+file put there by hand (mono or stereo, any usual rate) is taken at the next
+start. Config key: `voice_repeat` (seconds, 0 = once).
+
 The window's title and `rigface --version` give the version: the release's
 tag, or for a build between releases the tag, the commits since it and the
 commit's hash (`0.2.6+3.gabc1234`).
@@ -176,7 +239,10 @@ under the bars as a share of the sensor's range; a Radioberry has none.
 
 Under the meter, **TX MONITOR** is the spectrum of what is being sent,
 ±6 kHz around the carrier with a held peak trace: splatter from overdriven
-audio shows as skirts outside the 3 kHz voice band.
+audio shows as skirts outside the voice band. That band is the one **TX BW**
+sets, and with **COMP** on the trace fills out inside it while the skirts
+stay down (see [Operating](#operating)); ALC then reads what the first
+stage cut, before the clipper.
 
 ### Spots: POTA and DX clusters
 
@@ -268,6 +334,7 @@ text, so is `nc`:
     rigctl -m 2 -r 127.0.0.1:4532 l STRENGTH              # -37: dB relative to S9
     rigctl -m 2 -r 127.0.0.1:4532 L AF 0.4 U NR 1         # volume 40, noise reduction on
     rigctl -m 2 -r 127.0.0.1:4532 G BAND_UP f             # the next band up, and where that is
+    rigctl -m 2 -r 127.0.0.1:4532 J 150 L SQL 0.33        # RIT +150 Hz, squelch level 1
     rigctl -m 2 -r 127.0.0.1:4532 b "CQ TEST DE W1AW"     # QMX, CW mode: sent by its keyer
     echo f | nc -q1 127.0.0.1 4532
 
@@ -328,7 +395,8 @@ device, by way of a loopback driver.
 | A function (below) | `u NR` | `U NR 1`, `U NR 0` |
 | The other VFO, a step, a band | | `G CPY`, `G XCHG`, `G UP`, `G BAND_UP` … |
 | Tuning step, Hz | `n` | `N 1000` |
-| RIT, Hz (a QMX's, set at the radio) | `j` | |
+| RIT, Hz (0: off) | `j` | `J 120`, `J 0` |
+| XIT, Hz (HPSDR) | `z` | `Z -500`, `Z 0` |
 | CW text (QMX, in CW mode) | | `b CQ DE W1AW`, `\stop_morse` |
 | Close the connection | | `q` |
 
@@ -338,14 +406,19 @@ device, by way of a loopback driver.
 | `RF` | the RF knob (HPSDR): −12 to +48 dB | 0 to 1 |
 | `RFPOWER` | the PWR knob (HPSDR) | 0 to 1 |
 | `NR`, `NB` | noise reduction and noise blanker, off and levels 1–3 | 0, 0.33, 0.67, 1 |
+| `SQL` | squelch, off and levels 1–3 | 0, 0.33, 0.67, 1 |
+| `COMP` | speech compressor (HPSDR), off and levels 1–3 | 0, 0.33, 0.67, 1 |
 | `AGC` | AGC | 0 off, 2 fast, 5 medium, 3 slow |
 | `CWPITCH` | CW pitch, Hz | 300 to 1000 |
 | `KEYSPD` | keyer speed, WPM | 5 to 60 |
 | `STRENGTH` | S-meter, dB relative to S9 | read only |
 | `SWR`, `RFPOWER_METER`, `RFPOWER_METER_WATTS` | while transmitting, on a radio that measures them (QMX) | read only |
 
-The functions are `NB`, `NR`, `ANF` and `APF`: on is level 1 unless it was on
-already. `G` takes `CPY` (the other VFO becomes this one), `XCHG` or `TOGGLE`
+The functions are `NB`, `NR`, `ANF`, `APF` and `COMP` (on is level 1 unless it
+was on already), and `RIT` and `XIT`, which switch each on and off at the
+offset there is; `J` and `Z` set that offset (one for both, as on the panel)
+and switch on, or off with 0. `j` reads the panel's RIT, or the one a QMX
+has on at the radio. `G` takes `CPY` (the other VFO becomes this one), `XCHG` or `TOGGLE`
 (the A/B key), `UP` and `DOWN` (one tuning step) and `BAND_UP` and `BAND_DOWN`
 (the next band key the radio has, at the frequency and mode last used there).
 `l ?`, `u ?` and `G ?` list what the radio in use has.
@@ -355,8 +428,7 @@ on one line (`f m t`), extended replies (`+f` answers `Frequency: 14074000`
 and `RPRT 0`), and what Hamlib's NET rigctl asks on connecting
 (`\dump_state`, `\chk_vfo`, `\get_powerstat`, `\get_lock_mode`). A set
 command answers `RPRT 0`; `RPRT -1` is a value that was not understood,
-`RPRT -11` something this radio does not have (the RF knob on a QMX, a RIT
-or XIT other than 0), `RPRT -9` something it would not do just now (CW text
+`RPRT -11` something this radio does not have (the RF knob or XIT on a QMX), `RPRT -9` something it would not do just now (CW text
 outside CW mode), and `RPRT -4` a command that is not served: memories,
 antennas, repeater shifts and tones, raw CAT commands (`w`) and the rest of
 Hamlib's list.
@@ -462,7 +534,12 @@ demodulates it here. What is different from an HPSDR radio:
   at the radio itself — its PTT, a key or paddle — shows TX (RADIO), mutes the
   receive audio and shows the power and SWR until the radio is released.
 - RIT set on the radio shows as a RIT badge, and the receiver and scope
-  follow it (the LO is read again with `PL;`).
+  follow it (the LO is read again with `PL;`). The panel's own RIT key is
+  separate: it shifts the receiver here and sends the radio nothing, so the
+  two add up if both are on.
+- SQL, SUB RX and the voice message work as on an HPSDR radio (the second
+  receiver within the 48 kHz of I/Q). XIT, COMP and TX BW are not shown: the
+  QMX makes its own transmit signal.
 - If the radio's SWR protection trips, a red banner says so until its RESET
   is pressed (`SR;` / `SR0;`, firmware 1_04_004 on).
 - The meter shows the measured power and SWR while transmitting. The QMX
@@ -601,7 +678,9 @@ What you get:
 
 Left to the rig for now: transmit power and RF gain (the PWR and RF knobs are
 hidden), CW keying (the paddle and CW memories do not key such a rig) and its
-own filters (the panel's filter works on what the rig's lets through). A rig
+own filters (the panel's filter works on what the rig's lets through). SQL,
+SUB RX and RIT are greyed out and XIT, COMP and TX BW are not shown: there is
+no band of I/Q to measure the noise in or to find the other VFO in. A rig
 whose rigctld cannot switch split is retuned to the transmit frequency for
 each over instead. If rigctld stops, the panel waits and reconnects.
 
@@ -798,7 +877,9 @@ has been signed again; there is no TestFlight or App Store download yet.
   receiver plays through the speaker or headphones. **The QMX path has been
   compiled but not yet tried on a radio.**
 - Not on the iPad yet: rig control for other programs (rigctld, flrig), the QMX's
-  configuration menu, editing CW memories and transverters, a CW key adapter.
+  configuration menu, editing CW memories and transverters, a CW key adapter,
+  and keys for squelch, the second receiver, RIT and XIT, the compressor and
+  transmit bandwidth, and the voice message.
 
 To build: open `ios/Rigface.xcodeproj`, set your development team on both
 targets (Rigface and RigfaceSerial) under Signing & Capabilities, and run it
@@ -835,7 +916,9 @@ been run in an emulator, with the demo band.**
   on a radio.**
 - Not on Android yet: rig control for other programs (rigctld, flrig), the QMX's
   configuration menu, editing CW memories and transverters, a CW key adapter,
-  listening with the app in the background.
+  listening with the app in the background, and keys for squelch, the second
+  receiver, RIT and XIT, the compressor and transmit bandwidth, and the voice
+  message.
 
 To build, with the Android SDK installed (Android Studio's will do; Gradle
 fetches the NDK and CMake it needs) and JDK 17 or later:
@@ -881,10 +964,11 @@ tag also publishes them, with a `SHA256SUMS`, as a GitHub release:
   the DriverKit entitlements, and building from source in Xcode is the easier
   way to the same thing.
 
-`protocol.Radio` and `qmx.Radio` share one interface (described at the top of
-`protocol.Radio`), including what the radio can do — sample rates, modes,
-frequency range, whether gain and power are adjustable — and the panel adapts
-to it. A third radio is another such class plus a line in `Panel.connect`.
+`HpsdrRadio`, `QmxRadio` and `HamlibRadio` share one interface (`Radio` in
+`src/radio.h`), including what the radio can do (`Caps`: sample rates, modes,
+frequency range, whether gain and power are adjustable, whether the transmit
+signal is made here) — and the panel adapts to it. Another radio is another
+such class plus a branch in `PanelCore::connect` (`src/core.cpp`).
 
 ## Not there yet
 
@@ -902,8 +986,13 @@ and there is no free keyboard-to-CW typing or USB HID paddle input yet (the
 QMX's CW memories use `KY`). No sidetone here for a key plugged into an
 HPSDR radio, and no monitor of what DIGI transmits. Split always transmits in the receive VFO's
 mode. The S-meter calibration is a nominal constant on HPSDR radios
-(`smeter_cal`); only the QMX has the calibrate button. On the QMX: setting
-RIT from the panel (RIT set on the radio is followed), and `TA` tone
+(`smeter_cal`); only the QMX has the calibrate button. The second receiver
+is a second look at the same I/Q, not a second receiver in the radio: it
+cannot listen on another band. One voice message, no transmit equaliser, and
+no listening to the message without sending it. XIT and the compressor on
+HPSDR radios only; no RIT, squelch or second receiver for a rig behind
+Hamlib. The iPad and Android apps have no keys for any of these yet. On the
+QMX: `TA` tone
 steering, which is for programs that make their own FSK tones (WSJT-X's
 audio goes to the QMX's DIGI mode instead). The QMX's power reading (`PC`)
 is shown as the manual describes it (tenths of a watt); on firmware 1_04_009

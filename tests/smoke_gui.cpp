@@ -620,6 +620,159 @@ const std::vector<Step> STEPS = {
          p.scope->on_spot(ja);
          check("a spot clicked tunes to it, in its mode", vfo_freq(p) == 14'030'000 && p.vfo_mode() == Mode::CW);
      }},
+    // ---- squelch, RIT / XIT, the second receiver, the compressor and the voice message
+    {300, [](Panel &p) {
+         p.set_zoom(1);
+         p.set_mode(Mode::USB);
+         p.set_freq(14'600'000);            // between the 20 m band and the 19 m broadcasters: noise
+         p.set_squelch(2);
+         check("SQL key and badge", p.display.squelch_live && label(p.k_sql.value) == "2"
+                                        && gtk_widget_get_visible(p.b_sql) && label(p.b_sql) == "SQL2");
+     }},
+    {1500, [](Panel &p) {
+         std::printf("     squelch at %.1f dBFS, the passband at %.1f\n", p.rx.squelch.load(),
+                     p.rx.level_dbfs.load());
+         check("squelch: shut on an empty frequency", p.now.squelched && p.rx.squelched
+                                                          && gtk_widget_has_css_class(p.b_sql, "off"));
+         p.set_mode(Mode::DIGI);
+         check("squelch: not in DIGI", !p.display.squelch_live && !gtk_widget_get_visible(p.b_sql));
+         p.set_mode(Mode::AM);
+         p.set_freq(15'400'000);            // broadcasters every 5 kHz
+     }},
+    {1200, [](Panel &p) {
+         const size_t at = peak_bin(p);
+         const double hz = double(p.scope->center) + (double(at) + 0.5 - 512) * p.scope->rate / 1024.0;
+         p.set_freq(std::round(hz / 5000) * 5000);
+     }},
+    {1200, [](Panel &p) {
+         std::printf("     on a broadcaster at %lld: squelch at %.1f dBFS, the passband at %.1f\n",
+                     static_cast<long long>(vfo_freq(p)), p.rx.squelch.load(), p.rx.level_dbfs.load());
+         check("squelch: open on a station", !p.now.squelched && !p.rx.squelched
+                                                 && !gtk_widget_has_css_class(p.b_sql, "off"));
+         p.set_squelch(0);
+         check("squelch off", p.rx.squelch.load() < -500 || !p.display.squelch_live);
+
+         // the second receiver: the other VFO on the broadcaster, this one 20 kHz down in USB
+         const int64_t station = vfo_freq(p);
+         p.copy_vfo();                      // the other VFO: the station, in AM
+         p.set_mode(Mode::USB);
+         p.set_freq(double(station - 22'300));
+         check("SUB RX: off to begin with", !p.display.sub && !p.sub_out_ && !gtk_widget_get_visible(p.b_sub));
+         p.toggle_sub();
+         check("SUB RX: on, the other VFO in reach, an ear each",
+               p.display.sub && p.display.sub_live && p.sub_out_ && p.audio && gtk_widget_get_visible(p.b_sub)
+                   && !gtk_widget_has_css_class(p.b_sub, "off") && gtk_widget_has_css_class(p.k_sub.button, "on")
+                   && p.sub_rx.mode() == Mode::AM && p.sub_rx.offset.load() == 22'300);
+     }},
+    {1000, [](Panel &p) {
+         std::printf("     this receiver %.1f dBFS, the second one %.1f\n", p.rx.level_dbfs.load(),
+                     p.sub_rx.level_dbfs.load());
+         check("SUB RX: it hears the station this receiver is not on",
+               p.sub_rx.rate == p.rx.rate && p.sub_rx.level_dbfs > p.rx.level_dbfs + 10);
+         p.set_other_freq(7'100'000);
+         check("SUB RX: the other VFO out of the span, it waits", p.display.sub && !p.display.sub_live
+                                                                    && gtk_widget_has_css_class(p.b_sub, "off"));
+         p.toggle_sub();
+         check("SUB RX: off again", !p.display.sub && !p.sub_out_ && p.audio);
+
+         // RIT: the receiver off the dial, the radio where it was
+         p.set_freq(14'600'000);
+         p.set_rit(350);
+         check("RIT: an offset alone moves nothing", p.rx.offset.load() == 0 && p.scope->pass_lo == 200
+                                                       && !gtk_widget_get_visible(p.b_rit));
+         p.toggle_rit();
+         check("RIT: the receiver and its passband move, the radio and the dial do not",
+               p.rx.offset.load() == 350 && p.scope->pass_lo == 550 && p.scope->pass_hi == 2950
+                   && p.radio->rx_freq == 14'600'000 && p.radio->tx_freq == 14'600'000
+                   && vfo_freq(p) == 14'600'000 && label(p.k_rit.value) == "+350 Hz");
+         p.scope->on_passband(550, 2850, false);        // dragged where it is drawn
+         check("RIT: the passband dragged where it is drawn", p.display.lo == 200 && p.display.hi == 2500);
+         p.scope->on_passband_reset();
+         p.toggle_xit();
+         check("XIT: the transmitter moves too", p.radio->tx_freq == 14'600'350 && label(p.k_xit.value) == "+350 Hz"
+                                                     && gtk_widget_get_visible(p.b_xit));
+         p.toggle_rit();
+         p.set_rit(3000);
+         check("XIT alone: the receiver back on the dial", p.rx.offset.load() == 0 && p.scope->pass_lo == 200
+                                                             && p.radio->tx_freq == 14'603'000);
+         rig_client.run("j\nz\nJ 120\nj\nu RIT\nZ 0\nz\nl SQL\nL COMP 0.67\nl COMP\nu COMP\nJ 20000\nq\n");
+     }},
+    {600, [](Panel &p) {
+         rig_client.thread.join();
+         const std::string want = "0\n3000\nRPRT 0\n120\n1\nRPRT 0\n0\n0.000000\nRPRT 0\n0.666667\n1\nRPRT -1\nRPRT 0\n";
+         check("rigctld: RIT, XIT, SQL and COMP", rig_client.reply == want);
+         if (rig_client.reply != want)
+             std::printf("     got: \"%s\"\n", rig_client.reply.c_str());
+         check("rigctld set the panel's RIT and compressor",
+               p.display.rit_on && p.display.rit == 120 && !p.display.xit_on && p.display.comp == 2
+                   && p.display.comp_live && gtk_widget_get_visible(p.b_comp) && label(p.k_comp.value) == "2");
+         p.toggle_rit();
+         p.set_rit(0);
+         p.set_comp(0);
+         p.set_xit_on(true);
+         p.set_rit(3000);
+         p.set_tx(true, true);
+     }},
+    {800, [](Panel &p) {
+         // 3 kHz in 384 kHz over 1024 bins: 8 bins right of the centre
+         const size_t at = peak_bin(p);
+         check("XIT: the carrier 3 kHz up, the readout with it", at >= 519 && at <= 521 && p.freq->freq == 14'603'000);
+         key(p, "Escape");
+         p.set_xit_on(false);
+         p.set_rit(0);
+
+         // the voice message: recorded from the "microphone" (a 1 kHz tone), then sent
+         check("voice: none yet", p.voice_seconds() == 0 && label(p.k_vrec.value) == "NONE");
+         p.voice_play();
+         check("voice: nothing to send", !p.tx_on && p.display.voice == VOICE_IDLE);
+         p.apply_audio_settings("fakesink", "audiotestsrc is-live=true freq=1000");
+         p.voice_record();
+         check("voice: recording, not transmitting",
+               p.display.voice == VOICE_REC && !p.tx_on && !p.radio->mox
+                   && gtk_widget_has_css_class(p.k_vrec.button, "on"));
+     }},
+    {1300, [](Panel &p) {
+         p.voice_record();
+         std::printf("     recorded %.2f s\n", p.voice_seconds());
+         check("voice: recorded and kept", p.display.voice == VOICE_IDLE && p.voice_seconds() > 0.8
+                                               && p.voice_seconds() < 1.8
+                                               && g_file_test(p.voice_path().c_str(), G_FILE_TEST_EXISTS));
+         p.cycle_comp();
+         p.cycle_tx_band();
+         check("COMP and TX BW keys", label(p.k_comp.value) == "1" && label(p.k_txbw.value) == "WIDE");
+         p.cycle_voice_repeat();
+         check("REPEAT key", p.display.voice_repeat == 3 && label(p.k_vrpt.value) == "3 s");
+         p.voice_play();
+         check("voice: sending", p.tx_on && p.radio->mox && p.display.voice == VOICE_PLAY
+                                     && label(p.k_vplay.value) == "SENDING");
+     }},
+    {600, [](Panel &p) {
+         // the tone 1 kHz up on the upper sideband: 2.7 bins right of the centre
+         const size_t at = peak_bin(p);
+         check("voice: the message on the air", p.tx_on && at >= 514 && at <= 516 && (*p.scope->db)[at] > -40);
+     }},
+    {1500, [](Panel &p) {
+         check("voice: sent, receiving, and waiting to send it again",
+               !p.tx_on && !p.radio->mox && !p.muted && p.display.voice == VOICE_WAIT
+                   && label(p.k_vplay.value) == "WAITING");
+     }},
+    {3000, [](Panel &p) {
+         check("voice: sent again after the wait", p.tx_on && p.display.voice == VOICE_PLAY);
+         key(p, "Escape");
+         check("voice: Escape stops it and its repeats", !p.tx_on && !p.radio->mox
+                                                           && p.display.voice == VOICE_IDLE);
+         while (p.display.voice_repeat)
+             p.cycle_voice_repeat();
+         p.set_mode(Mode::CW);
+         p.voice_play();
+         check("voice: not in CW", !p.tx_on && p.display.voice == VOICE_IDLE
+                                       && !gtk_widget_get_sensitive(p.k_vplay.button));
+         p.set_comp(0);
+         p.cycle_tx_band();
+         p.cycle_tx_band();
+         p.apply_audio_settings("fakesink", "");
+         p.set_freq(14'030'000);
+     }},
     {300, [](Panel &p) {
          const int w = gtk_widget_get_width(p.scope->widget);
          const double x = (14'030'000.0 - double(p.scope->center)) / p.scope->rate * w + w / 2.0;
@@ -690,6 +843,19 @@ const std::vector<Step> STEPS = {
      }},
     {600, [](Panel &p) {
          check("QMX back to receive", !p.tx_on && !p.radio->mox);
+         // RIT is the receiver's here, on a QMX as well; XIT is not offered
+         const int64_t qmx_rx = p.radio->rx_freq, qmx_tx = p.radio->tx_freq;
+         p.set_rit(200);
+         p.set_rit_on(true);
+         check("QMX: RIT in the receiver, no XIT key",
+               p.rx.offset.load() == if_offset(p) + 200 && p.radio->rx_freq == qmx_rx && p.radio->tx_freq == qmx_tx
+                   && p.display.rit_on && p.display.rx_shift == 200 && !gtk_widget_get_visible(p.k_xit.button)
+                   && !gtk_widget_get_visible(p.k_comp.button));
+         p.set_xit_on(true);
+         check("QMX: XIT asked for does nothing", !p.display.xit_on && p.radio->tx_freq == qmx_tx);
+         p.set_xit_on(false);
+         p.set_rit_on(false);
+         p.set_rit(0);
          kill(p.sim, SIGUSR2);             // split off at the radio itself
      }},
     {600, [](Panel &p) {

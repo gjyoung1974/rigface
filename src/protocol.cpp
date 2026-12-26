@@ -151,6 +151,7 @@ Caps caps()
     c.has_drive = true;
     c.max_power = 0.0;
     c.smeter_cal = -12.0;
+    c.tx_dsp = true;
     return c;
 }
 

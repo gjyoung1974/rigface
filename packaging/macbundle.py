@@ -17,7 +17,7 @@ import sys
 
 # What rigface's pipelines and device lists use; the Mac's own plugins are
 # never loaded, so a missing one here is a missing element at run time.
-GST_PLUGINS = ["coreelements", "app", "audioconvert", "audioresample", "autodetect",
+GST_PLUGINS = ["coreelements", "app", "audioconvert", "audioresample", "audiofx", "autodetect",
                "osxaudio", "udp"]
 SCHEMAS = ["org.gtk.gtk4.Settings.*.xml", "org.gnome.desktop.interface.gschema.xml",
            "org.gnome.desktop.enums.xml"]

@@ -335,9 +335,15 @@ void Panel::build()
     b_apf = badge("APF");
     b_rit = badge("RIT", "warn");
     gtk_widget_set_visible(b_rit, FALSE);
+    b_xit = badge("XIT", "warn");
+    gtk_widget_set_visible(b_xit, FALSE);
+    b_sub = badge("SUB");
+    b_sql = badge("SQL");
+    b_comp = badge("COMP");
     b_xvtr = badge("XVTR", "warn");
     gtk_widget_set_visible(b_xvtr, FALSE);
-    for (GtkWidget *b : {b_trx, b_mode, b_xvtr, b_fil, b_agc, b_gain, b_split, b_rit, b_nb, b_nr, b_anf, b_apf, b_ovf})
+    for (GtkWidget *b : {b_trx, b_mode, b_xvtr, b_fil, b_agc, b_gain, b_split, b_sub, b_rit, b_xit, b_nb, b_nr,
+                         b_anf, b_apf, b_sql, b_comp, b_ovf})
         gtk_box_append(GTK_BOX(top), b);
     clock = new_label("", "clock", 1.0f);
     gtk_widget_set_hexpand(clock, TRUE);
@@ -369,7 +375,10 @@ void Panel::build()
     scope->on_tune_other = [this](double f) {
         set_other_freq(std::round(f / std::max(step(), 100)) * std::max(step(), 100));
     };
-    scope->on_passband = [this](double lo, double hi, bool shift) { set_passband(lo, hi, shift); };
+    // the passband is drawn where the receiver is: with RIT, that far off the dial
+    scope->on_passband = [this](double lo, double hi, bool shift) {
+        set_passband(lo - display.rx_shift, hi - display.rx_shift, shift);
+    };
     scope->on_passband_reset = [this] { reset_passband(); };
     scope->band_plan = band_plan();
     scope->on_spot = [this](size_t n) { tune_spot(n); };
@@ -400,7 +409,10 @@ void Panel::build()
     k_ab = key("A/B", [this] { swap_vfo(); });
     k_aeqb = key("A=B", [this] { copy_vfo(); });
     k_split = key("SPLIT", [this] { toggle_split(); });
-    for (const Key *k : {&k_ab, &k_aeqb, &k_split})
+    k_sub = key("SUB RX", [this] { toggle_sub(); });
+    gtk_widget_set_tooltip_text(k_sub.button, "The other VFO as well, in the right ear, while it is "
+                                              "inside the scope's span");
+    for (const Key *k : {&k_ab, &k_aeqb, &k_split, &k_sub})
         gtk_box_append(GTK_BOX(r), k->button);
 
     r = row(left, "FUNC");
@@ -410,9 +422,10 @@ void Panel::build()
     k_nr = key("", [this] { cycle_nr(); }, "NR");
     k_anf = key("", [this] { toggle_anf(); }, "ANF");
     k_apf = key("", [this] { cycle_apf(); }, "APF");
+    k_sql = key("", [this] { cycle_squelch(); }, "SQL");
     k_step = key("", [this] { cycle_step(); }, "STEP");
     k_span = key("", [this] { cycle_span(); }, "SPAN");
-    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_anf, &k_apf, &k_step, &k_span})
+    for (const Key *k : {&k_fil, &k_agc, &k_nb, &k_nr, &k_anf, &k_apf, &k_sql, &k_step, &k_span})
         gtk_box_append(GTK_BOX(r), k->button);
 
     r = row(left, "SCOPE");
@@ -438,6 +451,42 @@ void Panel::build()
     gtk_box_append(GTK_BOX(r), new_label("AUDIO", "rowcap", 0.0f));
     k_rec = key("OFF", [this] { toggle_record(); }, "REC", {"rec"});
     gtk_box_append(GTK_BOX(r), k_rec.button);
+
+    // RIT and XIT, the speech processing, and the voice message
+    r = row(left, "RIT");
+    k_rit = key("", [this] { toggle_rit(); }, "RIT");
+    k_xit = key("", [this] { toggle_xit(); }, "XIT");
+    k_ritclr = key("CLEAR", [this] { set_rit(0); }, "OFFSET");
+    for (const Key *k : {&k_rit, &k_xit, &k_ritclr})
+        gtk_box_append(GTK_BOX(r), k->button);
+    // scroll over either: the offset, 10 Hz a click; over RIT with neither on, RIT goes on
+    on_scroll(k_rit.button, [this](int d) {
+        if (!display.rit_on && !display.xit_on)
+            cfg["rit_on"] = true;
+        set_rit(display.rit + 10 * d);
+    });
+    on_scroll(k_xit.button, [this](int d) { set_rit(display.rit + 10 * d); });
+    gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(r), gap);
+    tx_cap = new_label("TX", "rowcap", 0.0f);
+    gtk_box_append(GTK_BOX(r), tx_cap);
+    k_comp = key("", [this] { cycle_comp(); }, "COMP");
+    k_txbw = key("", [this] { cycle_tx_band(); }, "TX BW");
+    gtk_box_append(GTK_BOX(r), k_comp.button);
+    gtk_box_append(GTK_BOX(r), k_txbw.button);
+    gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(gap, 10, -1);
+    gtk_box_append(GTK_BOX(r), gap);
+    gtk_box_append(GTK_BOX(r), new_label("VOICE", "rowcap", 0.0f));
+    k_vrec = key("", [this] { voice_record(); }, "MSG REC", {"rec"});
+    k_vplay = key("", [this] { voice_play(); }, "MSG SEND");
+    k_vrpt = key("", [this] { cycle_voice_repeat(); }, "REPEAT");
+    gtk_widget_set_tooltip_text(k_vrec.button, "Record a message from the microphone (not on the air)");
+    gtk_widget_set_tooltip_text(k_vplay.button, "Transmit the message; again to stop");
+    gtk_widget_set_tooltip_text(k_vrpt.button, "Send it again after this long listening");
+    for (const Key *k : {&k_vrec, &k_vplay, &k_vrpt})
+        gtk_box_append(GTK_BOX(r), k->button);
 
     // the QMX's own keyer sends these (KY): F1..F8 on the keyboard too
     cw_row = row(left, "CW MEM");
@@ -624,6 +673,13 @@ void Panel::show_caps()
         gtk_widget_set_visible(w, c.has_drive);
     gtk_widget_set_sensitive(k_span.button, c.rates.size() > 1);
     gtk_widget_set_visible(b_gain, c.has_rf_gain);
+    // XIT, COMP and TX BW: a transmit signal made here (HPSDR)
+    for (GtkWidget *w : {k_xit.button, k_comp.button, k_txbw.button, tx_cap})
+        gtk_widget_set_visible(w, c.tx_dsp);
+    // RIT, SQL and the second receiver work in the radio's I/Q: not a rig behind Hamlib
+    const bool iq = std::strcmp(c.kind, "hamlib") != 0;
+    for (GtkWidget *w : {k_rit.button, k_ritclr.button, k_sql.button, k_sub.button})
+        gtk_widget_set_sensitive(w, iq);
     meter->po_max = c.max_power;
     // the address in the RADIO menu follows the radio connected to
     if (const std::string addr = cfg["radio"].str(); addr != shown_addr_) {
@@ -676,8 +732,8 @@ void Panel::show()
         for (GtkWidget *w : knob_rows[knob])
             gtk_widget_set_visible(w, cw);
 
-    scope->pass_lo = d.lo;
-    scope->pass_hi = d.hi;
+    scope->pass_lo = d.lo + d.rx_shift;
+    scope->pass_hi = d.hi + d.rx_shift;
     // zoomed in, the scope is d.span wide about d.focus, not the whole of the I/Q
     const int mark = d.offset - d.focus;
     scope->mark = mark;
@@ -718,6 +774,29 @@ void Panel::show()
     set_class(sub_label, "split", d.split);
     gtk_widget_set_visible(b_split, d.split);
     set_class(k_split.button, "on", d.split);
+    // the second receiver: dim while the other VFO is outside the I/Q
+    gtk_widget_set_visible(b_sub, d.sub);
+    set_class(b_sub, "off", !d.sub_live);
+    set_class(k_sub.button, "on", d.sub);
+    // squelch (the badge dims while it is shut: tick()), RIT / XIT, compressor
+    gtk_widget_set_visible(b_sql, d.squelch_live);
+    set_label(b_sql, fmt("SQL%d", d.squelch));
+    set_label(k_sql.value, d.squelch ? fmt("%d", d.squelch) : "OFF");
+    set_class(k_sql.button, "on", d.squelch_live);
+    const std::string offset = fmt("%+d Hz", d.rit);
+    set_label(k_rit.value, d.rit_on ? offset : "OFF");
+    set_class(k_rit.button, "on", d.rit_on);
+    set_label(k_xit.value, d.xit_on ? offset : "OFF");
+    set_class(k_xit.button, "on", d.xit_on);
+    set_label(k_ritclr.value, d.rit ? offset : "0 Hz");
+    gtk_widget_set_visible(b_xit, d.xit_on);
+    set_label(b_xit, fmt("XIT %+d", d.rit));
+    gtk_widget_set_visible(b_comp, d.comp_live);
+    set_label(b_comp, fmt("COMP%d", d.comp));
+    set_label(k_comp.value, d.comp ? fmt("%d", d.comp) : "OFF");
+    set_class(k_comp.button, "on", d.comp_live);
+    set_label(k_txbw.value, dsp::Transmitter::TX_BANDS[d.tx_band].name);
+    show_voice();
     gtk_widget_set_visible(b_nb, d.nb > 0);
     gtk_widget_set_visible(b_nr, d.nr > 0);
     set_label(b_nb, fmt("NB%d", d.nb));
@@ -774,6 +853,21 @@ void Panel::show()
 void Panel::show_status()
 {
     set_label(status_label, status_line());
+}
+
+void Panel::show_voice()
+{
+    const Display &d = display;
+    const int s = int(voice_seconds());
+    const bool voice_mode = d.mode != Mode::CW && d.mode != Mode::DIGI;
+    set_label(k_vrec.value, d.voice == VOICE_REC ? fmt("%d:%02d", s / 60, s % 60)
+                            : voice_seconds() > 0 ? fmt("%.0f s", std::ceil(voice_seconds())) : "NONE");
+    set_class(k_vrec.button, "on", d.voice == VOICE_REC);
+    set_label(k_vplay.value, d.voice == VOICE_PLAY ? "SENDING" : d.voice == VOICE_WAIT ? "WAITING" : "SEND");
+    set_class(k_vplay.button, "on", d.voice == VOICE_PLAY || d.voice == VOICE_WAIT);
+    gtk_widget_set_sensitive(k_vplay.button, voice_mode);
+    set_label(k_vrpt.value, d.voice_repeat ? fmt("%d s", d.voice_repeat) : "OFF");
+    set_class(k_vrpt.button, "on", d.voice_repeat > 0);
 }
 
 void Panel::show_rec()
@@ -1692,9 +1786,12 @@ bool Panel::tick()
     const bool slow = PanelCore::tick();
     sync_scope();
     gtk_widget_set_visible(swr_bar, now.swr_locked);
-    gtk_widget_set_visible(b_rit, now.rit.has_value());
-    if (now.rit)
-        set_label(b_rit, fmt("RIT %+d", *now.rit));
+    // RIT: the panel's own, or the one a QMX has on at the radio
+    const std::optional<int> rit = display.rit_on ? std::optional<int>(display.rit) : now.rit;
+    gtk_widget_set_visible(b_rit, rit.has_value());
+    if (rit)
+        set_label(b_rit, fmt("RIT %+d", *rit));
+    set_class(b_sql, "off", now.squelched);
     if (now.live) {
         meter->dbm = now.dbm;
         meter->po = now.po;
@@ -1720,6 +1817,8 @@ bool Panel::tick()
         set_class(b_ovf, "warn", now.ovf);
         set_class(b_ovf, "off", !now.ovf);
         show_rec();
+        if (display.voice == VOICE_REC)
+            show_voice();                  // how long it has run
         show_status();
     }
     return true;

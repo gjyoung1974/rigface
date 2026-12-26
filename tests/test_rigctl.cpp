@@ -107,6 +107,21 @@ struct FakeRig : rigctl::Rig {
         return true;
     }
     int rit() override { return rit_hz; }
+    // RIT that can be set, once max is: as the panel's own
+    int max = 0, xit_hz = 0;
+    int max_rit() override { return max; }
+    int max_xit() override { return max; }
+    int xit() override { return xit_hz; }
+    bool set_rit(int hz) override
+    {
+        rit_hz = hz;
+        return true;
+    }
+    bool set_xit(int hz) override
+    {
+        xit_hz = hz;
+        return true;
+    }
     bool send_morse(const std::string &text) override
     {
         if (keyer)
@@ -262,6 +277,15 @@ int main()
     expect(s, "z\n", "0\n");
     expect(s, "Z 0\n", "RPRT 0\n");
     expect(s, "Z 100\n", "RPRT -11\n");
+    rig.max = 9990;                             // a rig whose RIT and XIT can be set
+    expect(s, "J 100\n", "RPRT 0\n");
+    expect(s, "j\n", "100\n");
+    expect(s, "Z -9990\n", "RPRT 0\n");
+    expect(s, "z\n", "-9990\n");
+    expect(s, "J 10000\n", "RPRT -1\n");       // further than it goes
+    expect(s, "J 0\n", "RPRT 0\n");
+    check("RIT and XIT set", rig.rit_hz == 0 && rig.xit_hz == -9990);
+    rig.max = 0;
 
     // CW text: the rest of the line
     expect(s, "b CQ CQ DE W1AW  \n", "RPRT 0\n");
