@@ -143,6 +143,14 @@ at once; it is for SSB, AM and DIGI (not CW, where the wanted signal is
 itself a steady tone, nor FM). Config keys: `anf`, `apf` (0–3), `cw_pitch`,
 `floor_auto`.
 
+The window's title and `rigface --version` give the version: the release's
+tag, or for a build between releases the tag, the commits since it and the
+commit's hash (`0.2.6+3.gabc1234`).
+
+The simulated radios are not in the **RADIO** menu until **Demo features**, at
+the bottom of that menu, is ticked (config key `demo_features`).
+`rigface --demo` runs the simulated band either way.
+
 Transmit drops automatically after three minutes or if the radio stops
 responding. Settings are saved to `~/.config/rigface/config.json` on
 exit; that file also holds a few things with no on-screen control:

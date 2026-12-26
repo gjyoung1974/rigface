@@ -1845,11 +1845,21 @@ void PanelCore::search()
                 connect(found[0].addr, found[0].port,
                         RadioInfo{found[0].name, found[0].version, ""});
             } else {
-                status = "No radio found — use RADIO to enter an address or start the demo";
+                status = demo_features()
+                             ? "No radio found — use RADIO to enter an address or start the demo"
+                             : "No radio found — use RADIO to enter an address";
                 scope_message = "NO RADIO FOUND";
             }
         });
     }).detach();
+}
+
+void PanelCore::set_demo_features(bool on)
+{
+    if (on == demo_features())
+        return;
+    cfg["demo_features"] = on;
+    save_config();
 }
 
 void PanelCore::start_demo(const std::string &kind)

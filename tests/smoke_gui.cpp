@@ -260,6 +260,21 @@ const std::vector<Step> STEPS = {
                gtk_widget_get_visible(p.sliders["rf_gain"]) && gtk_widget_get_visible(p.sliders["power"])
                    && gtk_widget_get_visible(p.mode_key(Mode::FM).button));
          check("spectrum arriving", p.scope->db.has_value());
+
+         const std::string title = gtk_window_get_title(GTK_WINDOW(p.win));
+         check("the window's title has the version", title.rfind("Rigface ", 0) == 0 && title.size() > 8);
+         auto demo_shown = [&p] {
+             return p.demo_items.size() == 2 && gtk_widget_get_visible(p.demo_items[0])
+                    && gtk_widget_get_visible(p.demo_items[1]);
+         };
+         check("demo features: off to begin with, the RADIO menu without them",
+               !p.demo_features() && p.demo_items.size() == 2 && !gtk_widget_get_visible(p.demo_items[0])
+                   && !gtk_widget_get_visible(p.demo_items[1]));
+         gtk_check_button_set_active(GTK_CHECK_BUTTON(p.demo_switch), TRUE);
+         check("demo features: turned on, stored and offered",
+               p.demo_features() && p.cfg["demo_features"].boolean() && demo_shown());
+         gtk_check_button_set_active(GTK_CHECK_BUTTON(p.demo_switch), FALSE);
+         check("demo features: turned off again", !p.demo_features() && !demo_shown());
          check("audio path running", p.rx.rate == 192000 && p.rx.level_dbfs > -130);
 
          p.select_band("20");

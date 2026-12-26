@@ -48,6 +48,8 @@ public:
     GtkApplication *app;
     GtkWidget *win = nullptr;
     GtkWidget *status_label = nullptr, *addr_entry = nullptr;
+    GtkWidget *demo_switch = nullptr;      // RADIO menu: "Demo features"
+    std::vector<GtkWidget *> demo_items;   // its Demo entries, shown while that is on
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
               *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
               *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr, *b_rit = nullptr,

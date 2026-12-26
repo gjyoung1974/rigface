@@ -20,6 +20,12 @@
 #include "protocol.h"
 #include "qmx.h"
 #include "style_css.h"
+#if __has_include("version.h")
+#include "version.h"                      // the Makefile's, from packaging/version.sh
+#endif
+#ifndef RIGFACE_VERSION
+#define RIGFACE_VERSION ""
+#endif
 
 namespace rigface {
 
@@ -264,7 +270,7 @@ void Panel::build()
     g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, nullptr);
 
     win = gtk_application_window_new(app);
-    gtk_window_set_title(GTK_WINDOW(win), "Rigface");
+    gtk_window_set_title(GTK_WINDOW(win), RIGFACE_VERSION[0] ? "Rigface " RIGFACE_VERSION : "Rigface");
     gtk_widget_add_css_class(win, "rb");
     gtk_window_set_default_size(GTK_WINDOW(win), 1120, 720);
     g_signal_connect(win, "close-request", G_CALLBACK(+[](GtkWindow *, gpointer p) -> gboolean {
@@ -554,11 +560,16 @@ GtkWidget *Panel::build_conn_menu()
         };
     };
     on_signal(addr_entry, "activate", go(typed));
-    const std::pair<const char *, Fn> items[] = {
+    struct Item {
+        const char *label;
+        Fn fn;
+        bool demo = false;                 // offered only with the demo features on
+    };
+    const Item items[] = {
         {"Connect", typed},
         {"Search network and USB", [this] { search(); }},
-        {"Demo (simulated band)", [this] { start_demo(); }},
-        {"Demo (simulated QMX)", [this] { start_demo("qmx"); }},
+        {"Demo (simulated band)", [this] { start_demo(); }, true},
+        {"Demo (simulated QMX)", [this] { start_demo("qmx"); }, true},
         {"Disconnect", [this] { disconnect(); }},
         {"Audio devices…", [this] { show_audio_settings(); }},
         {"QMX settings…", [this] { show_qmx_settings(); }},
@@ -567,11 +578,25 @@ GtkWidget *Panel::build_conn_menu()
         {"Spots (POTA, DX cluster)…", [this] { show_spots_settings(); }},
         {"Transverters…", [this] { show_transverters(); }},
     };
-    for (const auto &[label, fn] : items) {
-        GtkWidget *b = gtk_button_new_with_label(label);
-        on_signal(b, "clicked", go(fn));
+    for (const Item &item : items) {
+        GtkWidget *b = gtk_button_new_with_label(item.label);
+        on_signal(b, "clicked", go(item.fn));
         gtk_box_append(GTK_BOX(box), b);
+        if (item.demo) {
+            gtk_widget_set_visible(b, demo_features());
+            demo_items.push_back(b);
+        }
     }
+    // the simulated radios are for trying the panel out: off until asked for
+    demo_switch = gtk_check_button_new_with_label("Demo features");
+    gtk_widget_set_tooltip_text(demo_switch, "Offer the simulated band and the simulated QMX in this menu.");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(demo_switch), demo_features());
+    on_signal(demo_switch, "toggled", [this] {
+        set_demo_features(gtk_check_button_get_active(GTK_CHECK_BUTTON(demo_switch)));
+        for (GtkWidget *b : demo_items)
+            gtk_widget_set_visible(b, demo_features());
+    });
+    gtk_box_append(GTK_BOX(box), demo_switch);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(mb), pop);
     return mb;
@@ -1728,7 +1753,7 @@ void Panel::on_close()
 static void usage(FILE *to)
 {
     std::fputs(
-        "usage: rigface [-h] [--radio ADDR] [--demo [{hpsdr,qmx}]]\n"
+        "usage: rigface [-h] [--version] [--radio ADDR] [--demo [{hpsdr,qmx}]]\n"
         "               [--rate {48000,96000,192000,384000}] [--audio-sink GST]\n"
         "               [--rigctld-port PORT] [--flrig-port PORT]\n"
         "\n"
@@ -1737,12 +1762,14 @@ static void usage(FILE *to)
         "\n"
         "options:\n"
         "  -h, --help        show this help message and exit\n"
+        "  --version         show the version and exit\n"
         "  --radio ADDR      network address of an HPSDR radio, or 'qmx' /\n"
         "                    'qmx:" QMX_TTY "' for a QMX on USB, or\n"
         "                    'hamlib:HOST:PORT' for a rig behind Hamlib's rigctld\n"
         "                    (default: discover)\n"
         "  --demo [{hpsdr,qmx}]\n"
-        "                    run against a built-in simulated band (optionally as a QMX)\n"
+        "                    run against a built-in simulated band (optionally as a QMX);\n"
+        "                    works whether or not the RADIO menu offers the demo\n"
         "  --rate RATE       sample rate / scope span\n"
         "  --audio-sink GST  GStreamer sink, e.g. '" SINK_EXAMPLE "'\n"
         "  --rigctld-port PORT\n"
@@ -1779,6 +1806,9 @@ int run_app(int argc, char **argv)
         };
         if (a == "-h" || a == "--help") {
             usage(stdout);
+            return 0;
+        } else if (a == "--version") {
+            std::printf("rigface %s\n", RIGFACE_VERSION[0] ? RIGFACE_VERSION : "(version unknown)");
             return 0;
         } else if (a == "--demo") {
             if (!value && i + 1 < argc && argv[i + 1][0] != '-')
