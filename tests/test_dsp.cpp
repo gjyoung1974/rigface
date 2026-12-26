@@ -595,8 +595,189 @@ void test_iq_balance()
     check("... and beside one of the radio's own spurs, stronger and with another copy", with_spur < raw - 20.0);
 }
 
+/// The squelch: shut on the band's noise, open for a signal from its first
+/// block, and shut again a moment after it has gone.
+void test_squelch()
+{
+    const int rate = 48000;
+    std::mt19937 rng(11);
+    std::normal_distribution<float> g(0.0f, 0.001f);
+    // one receiver block of noise, with a carrier `amp` strong 1 kHz up or without
+    long n = 0;
+    auto block = [&](double amp) {
+        std::vector<cfloat> x(1008);
+        for (cfloat &v : x) {
+            const double ph = 2 * M_PI * 1000.0 * double(n++) / rate;
+            v = cfloat(g(rng), g(rng)) + float(amp) * cfloat(float(std::cos(ph)), float(std::sin(ph)));
+        }
+        return x;
+    };
+    auto power = [](const std::vector<float> &a) {
+        double s = 0;
+        for (float v : a)
+            s += double(v) * v;
+        return s / double(std::max<size_t>(a.size(), 1));
+    };
+
+    Receiver rx;
+    rx.set_mode(Mode::USB, 100, 3000);
+    rx.agc = Agc::OFF;
+    double est = 0;
+    for (int i = 0; i < 100; ++i) {
+        rx.process(rate, block(0));
+        if (i >= 50)
+            est += Receiver::noise_dbfs(rx.spectrum(), rate, 2900) / 50;
+    }
+    // 2 x 0.001^2 over 48 kHz, of which 2.9 kHz: -69.2 dBFS
+    std::printf("     noise in the passband: measured %.1f dBFS, from the spectrum %.1f\n",
+                rx.level_dbfs.load(), est);
+    check("squelch: the noise floor from the spectrum is the passband's", std::fabs(est + 69.2) < 1.0);
+
+    rx.squelch = est + 10.0;
+    int open = 0;
+    double shut_power = 0;
+    for (int i = 0; i < 100; ++i) {
+        const std::vector<float> a = rx.process(rate, block(0));
+        open += !rx.squelched;
+        if (i >= 50)
+            shut_power += power(a);
+    }
+    check("squelch: shut on noise, and silent", open <= 30 && rx.squelched && shut_power == 0.0);
+
+    // a signal 20 dB over the noise: heard from its first block on (the audio
+    // is a block behind, so the block that opens it carries the one before)
+    const std::vector<float> first = rx.process(rate, block(0.0035));
+    const bool at_once = !rx.squelched;
+    const std::vector<float> second = rx.process(rate, block(0.0035));
+    check("squelch: a signal opens it at once", at_once && power(second) > 0.0);
+    for (int i = 0; i < 20; ++i)
+        rx.process(rate, block(0.0035));
+    int held = 0;
+    while (held < 200 && !rx.squelched) {
+        rx.process(rate, block(0));
+        ++held;
+    }
+    const double hang = held * 1008.0 / rate;
+    std::printf("     it stayed open %.2f s after the signal\n", hang);
+    check("squelch: it hangs open for a moment, then shuts", hang > 0.4 && hang < 0.9);
+
+    // a narrow CW filter has few samples of noise a block: 5 dB over the
+    // noise must still not be opened by it
+    Receiver cw;
+    cw.set_mode(Mode::CW, -125, 125);
+    for (int i = 0; i < 50; ++i)
+        cw.process(rate, block(0));
+    cw.squelch = Receiver::noise_dbfs(cw.spectrum(), rate, 250) + 5.0;
+    for (int i = 0; i < 50; ++i)
+        cw.process(rate, block(0));
+    int falsely = 0;
+    for (int i = 0; i < 1500; ++i) {        // half a minute
+        cw.process(rate, block(0));
+        falsely += !cw.squelched;
+    }
+    std::printf("     250 Hz filter, 5 dB over the noise: open %d of 1500 blocks\n", falsely);
+    check("squelch: noise in a narrow filter does not open it", falsely < 45);
+
+    rx.squelch = Receiver::SQUELCH_OFF;
+    rx.process(rate, block(0));
+    check("squelch: off is open", !rx.squelched && power(rx.process(rate, block(0))) > 0.0);
+}
+
+/// The speech compressor: more average power from the same peaks, and what
+/// its clipping makes stays inside the transmitted band.
+void test_compressor()
+{
+    // something like speech: three tones under a 4 Hz syllable envelope,
+    // peaking at the ALC's ceiling with this microphone gain
+    std::vector<float> voice(FS * 2);
+    for (size_t i = 0; i < voice.size(); ++i) {
+        const double t = double(i) / FS;
+        const double env = 0.5 - 0.5 * std::cos(2 * M_PI * 4.0 * t);
+        voice[i] = float(0.1 * env * env
+                         * (std::sin(2 * M_PI * 700 * t) + 0.7 * std::sin(2 * M_PI * 1130 * t)
+                            + 0.4 * std::sin(2 * M_PI * 1910 * t)));
+    }
+    struct Sent {
+        double mean = 0, peak = 0, outside = 0, alc = 0;
+    };
+    auto run = [&](int comp, Mode mode = Mode::USB, int band = Transmitter::TX_BAND_DEFAULT) {
+        Transmitter tx;
+        tx.set_mode(mode);
+        tx.set_band(band);
+        tx.mic_gain = 4.0;
+        tx.comp = comp;
+        std::vector<cfloat> iq;
+        for (size_t at = 0; at + 480 <= voice.size(); at += 480) {
+            const std::vector<uint8_t> out = tx.process(voice.data() + at, 480);
+            for (size_t i = 0; i + 7 < out.size(); i += 8)
+                iq.emplace_back(float(int16_t((out[i + 4] << 8) | out[i + 5])) / 32767.0f,
+                                float(int16_t((out[i + 6] << 8) | out[i + 7])) / 32767.0f);
+        }
+        Sent s;
+        s.alc = tx.alc_db;
+        const size_t from = FS / 2;        // once the ALC has settled
+        for (size_t i = from; i < iq.size(); ++i) {
+            s.mean += std::norm(iq[i]) / double(iq.size() - from);
+            s.peak = std::max(s.peak, double(std::abs(iq[i])));
+        }
+        // the strongest thing outside the band (and on the other sideband), of the whole
+        static const Fft plan(NFFT);
+        const Transmitter::Band &b = Transmitter::TX_BANDS[band];
+        double out = 0, all = 0;
+        for (size_t at = from; at + NFFT <= iq.size(); at += NFFT) {
+            std::vector<cfloat> x(iq.begin() + long(at), iq.begin() + long(at) + NFFT);
+            for (int i = 0; i < NFFT; ++i)
+                x[size_t(i)] *= float(0.5 - 0.5 * std::cos(2 * M_PI * i / (NFFT - 1)));
+            plan.forward(x.data());
+            for (int i = 0; i < NFFT; ++i) {
+                const double hz = (i < NFFT / 2 ? i : i - NFFT) * double(FS) / NFFT;
+                const double side = mode == Mode::LSB ? -hz : hz;
+                all += std::norm(x[size_t(i)]);
+                if (side < b.lo - 250 || side > b.hi + 250)
+                    out += std::norm(x[size_t(i)]);
+            }
+        }
+        s.outside = 10 * std::log10(out / all + 1e-20);
+        return s;
+    };
+    const Sent off = run(0), mid = run(2), hard = run(3);
+    const double up2 = 10 * std::log10(mid.mean / off.mean), up3 = 10 * std::log10(hard.mean / off.mean);
+    std::printf("     comp off: peak %.3f, outside the band %.1f dB\n", off.peak, off.outside);
+    std::printf("     comp 2: +%.1f dB average, peak %.3f, outside %.1f dB\n", up2, mid.peak, mid.outside);
+    std::printf("     comp 3: +%.1f dB average, peak %.3f, outside %.1f dB\n", up3, hard.peak, hard.outside);
+    check("compressor: off leaves the signal as it was", off.peak > 0.8 && off.peak <= Transmitter::CEILING + 0.01);
+    check("compressor: more average power, level by level", up2 > 3.0 && up3 > up2 + 0.5 && up3 < 15.0);
+    check("compressor: the peaks stay under the ceiling",
+          mid.peak <= Transmitter::CEILING + 0.02 && hard.peak <= Transmitter::CEILING + 0.02);
+    check("compressor: nothing added outside the band", mid.outside < -45 && hard.outside < -45);
+    const Sent lsb = run(3, Mode::LSB);
+    check("compressor: the same on the lower sideband",
+          lsb.outside < -45 && std::fabs(10 * std::log10(lsb.mean / hard.mean)) < 0.5);
+    const Sent digi = run(3, Mode::DIGI);
+    const Sent digi_off = run(0, Mode::DIGI);
+    check("compressor: not in DIGI", std::fabs(digi.mean - digi_off.mean) < 1e-9);
+
+    // the transmit band: a 250 Hz tone goes out WIDE and not NAR
+    std::vector<float> low(FS / 2);
+    for (size_t i = 0; i < low.size(); ++i)
+        low[i] = float(0.05 * std::sin(2 * M_PI * 250.0 * double(i) / FS));
+    auto level = [&](int band) {
+        Transmitter tx;
+        tx.set_mode(Mode::USB);
+        tx.set_band(band);
+        tx.mic_gain = 2.0;
+        for (size_t at = 0; at + 480 <= low.size(); at += 480)
+            tx.process(low.data() + at, 480);
+        return tx.peak.load();
+    };
+    std::printf("     250 Hz tone: WIDE %.4f, NAR %.4f\n", level(2), level(0));
+    check("transmit band: WIDE passes 250 Hz, NAR does not", level(2) > 0.09 && level(0) < 0.001);
+}
+
 int main()
 {
+    test_squelch();
+    test_compressor();
     test_iq_balance();
     test_agc_hold();
     test_tx_telemetry();

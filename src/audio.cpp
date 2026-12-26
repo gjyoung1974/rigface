@@ -354,13 +354,25 @@ std::optional<int> audio_devices_child([[maybe_unused]] int argc, [[maybe_unused
 
 // ---- AudioOut ----------------------------------------------------------------
 
-AudioOut::AudioOut(const std::string &sink, bool prompt)
+AudioOut::AudioOut(const std::string &sink_, bool prompt)
 {
     init();
+    // one ear only (ear_sink()): the mono stream made stereo, all of it on one
+    // side. Without the element that does it (gst-plugins-good), both ears.
+    std::string sink = sink_, ear;
+    for (const char *side : {"left:", "right:"})
+        if (sink.rfind(side, 0) == 0) {
+            sink.erase(0, std::strlen(side));
+            if (GstElementFactory *f = gst_element_factory_find("audiopanorama")) {
+                gst_object_unref(f);
+                ear = std::string("audiopanorama method=simple panorama=") + (side[0] == 'l' ? "-1" : "1")
+                      + " ! audioconvert ! ";
+            }
+        }
     const std::string to = sink.empty() ? default_sink() : sink;
     pipe_ = launch("appsrc name=src format=time is-live=true "
                    "caps=audio/x-raw,format=S16LE,rate=" + std::to_string(AUDIO_RATE)
-                   + ",channels=1,layout=interleaved ! audioconvert ! audioresample ! "
+                   + ",channels=1,layout=interleaved ! audioconvert ! audioresample ! " + ear
                    + (prompt ? prompt_sink(to) : to));
     src_ = gst_bin_get_by_name(GST_BIN(pipe_), "src");
     gst_element_set_state(pipe_, GST_STATE_PLAYING);

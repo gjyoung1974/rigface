@@ -48,7 +48,7 @@ GST_PLUGINS="$(pkg-config --variable=pluginsdir gstreamer-1.0)"
 GST_SCANNER="$(pkg-config --variable=pluginscannerdir gstreamer-1.0 2>/dev/null || true)/gst-plugin-scanner"
 [ -x "$GST_SCANNER" ] || GST_SCANNER="$(ls /usr/lib/*/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner 2>/dev/null | head -1)"
 mkdir -p "$APPDIR/usr/lib/gstreamer-1.0" "$APPDIR/usr/libexec"
-for p in coreelements app audioconvert audioresample alsa autodetect pulseaudio udp; do
+for p in coreelements app audioconvert audioresample audiofx alsa autodetect pulseaudio udp; do
   cp -L "$GST_PLUGINS/libgst$p.so" "$APPDIR/usr/lib/gstreamer-1.0/" \
     || { echo "GStreamer plugin $p is not installed" >&2; exit 1; }
 done

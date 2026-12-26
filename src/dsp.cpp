@@ -491,6 +491,7 @@ void Receiver::set_mode(Mode mode, double lo, double hi)
     std::lock_guard<std::mutex> g(cfg_lock_);
     taps_ = std::move(taps);
     mode_ = mode;
+    sq_width_ = std::max(hi - lo, 1.0);
 }
 
 Mode Receiver::mode() const
@@ -649,6 +650,38 @@ std::vector<float> Receiver::spectrum() const
     return p;
 }
 
+double Receiver::noise_dbfs(const std::vector<float> &spectrum, int rate, double width)
+{
+    // the middle four fifths: the radio's own filters take the edges down
+    const size_t n = spectrum.size(), skip = n / 10;
+    if (n < 40 || rate <= 0)
+        return -200.0;
+    std::vector<float> v(spectrum.begin() + long(skip), spectrum.end() - long(skip));
+    const size_t q = v.size() / 4;
+    std::nth_element(v.begin(), v.begin() + long(q), v.end());
+    // One spectrum's bins of noise are spread exponentially about their mean:
+    // a quarter of them are under 0.2877 of it. A bin holds the noise of
+    // 1.5 bins' width (the Hann window), so all `rate` Hz hold n / 1.5 times
+    // the mean bin.
+    const double mean = double(v[q]) / 0.2877;
+    const double total = mean * double(n) / 1.5;
+    return 10.0 * std::log10(total * width / rate + 1e-30);
+}
+
+/// The squelch's gain over this block: a ramp from where the last one ended.
+void Receiver::gate(std::vector<float> &a, bool with_line)
+{
+    if (sq_from_ == 1.0f && sq_to_ == 1.0f)
+        return;
+    const size_t n = a.size();
+    for (size_t i = 0; i < n; ++i) {
+        const float g = sq_from_ + (sq_to_ - sq_from_) * float(i + 1) / float(n);
+        a[i] *= g;
+        if (with_line && i < line.size())
+            line[i] *= g;
+    }
+}
+
 std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
 {
     if (in_rate != rate)
@@ -713,10 +746,12 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
 
     Mode mode;
     std::shared_ptr<const Taps> taps;
+    double width;
     {
         std::lock_guard<std::mutex> g(cfg_lock_);
         mode = mode_;
         taps = taps_;
+        width = sq_width_;
     }
     ch_tail_.assign(x.end() - (CH_TAPS - 1), x.end());
     std::vector<cfloat> y = fir_valid(*taps, x);
@@ -730,6 +765,27 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
     const double db = 10.0 * std::log10(p / k + 1e-20);
     const double level = level_dbfs;
     level_dbfs = db > level ? db : level + 0.15 * (db - level);
+
+    // Squelch. Noise in a narrow passband is few independent samples a block,
+    // so its power is smoothed until some fifty of them are in it; a signal
+    // 6 dB over the threshold in one block alone opens it without waiting.
+    const double threshold = squelch;
+    const double secs = double(k) / FS;
+    bool open = true;
+    if (threshold > SQUELCH_OFF) {
+        sq_power_ += std::clamp(width * secs / 50.0, 0.05, 1.0) * (p / k - sq_power_);
+        if (10.0 * std::log10(sq_power_ + 1e-20) >= threshold || db >= threshold + 6.0)
+            sq_open_ = SQUELCH_HANG;
+        else
+            sq_open_ = std::max(0.0, sq_open_ - secs);
+        open = sq_open_ > 0.0;
+    } else {
+        sq_power_ = p / k;
+        sq_open_ = 0.0;
+    }
+    sq_from_ = sq_gain_;
+    sq_to_ = sq_gain_ = open ? 1.0f : 0.0f;
+    squelched = !open;
 
     const double vol = volume;
     const bool keep_line = line_out;
@@ -750,6 +806,7 @@ std::vector<float> Receiver::process(int in_rate, std::vector<cfloat> iq)
                 line[i] = clip1(out * 0.5 * LINE_VOLUME);
         }
         fm_last_ = last;
+        gate(a, keep_line);
         return a;
     }
     if (mode == Mode::AM) {
@@ -833,6 +890,7 @@ std::vector<float> Receiver::run_agc(std::vector<float> a)
             line[i] = clip1((*prev)[i] * ramp * LINE_VOLUME);
     }
     gain_ = g;
+    gate(out, keep_line);                   // the squelch: this is the block before the one it measured
     return out;
 }
 
@@ -890,20 +948,50 @@ std::vector<float> Transmitter::spectrum() const
     return p;
 }
 
+namespace {
+
+std::shared_ptr<const Taps> tx_taps(Mode mode, int band)
+{
+    const Transmitter::Band &b = Transmitter::TX_BANDS[std::clamp(band, 0, 2)];
+    if (mode == Mode::LSB)
+        return bandpass(-b.hi, -b.lo);
+    if (mode == Mode::USB)
+        return bandpass(b.lo, b.hi);
+    if (mode == Mode::DIGI)                 // FT8 and the like use up to 3 kHz of audio
+        return bandpass(100, 3000);
+    return bandpass(-3000, 3000);
+}
+
+}  // namespace
+
 void Transmitter::set_mode(Mode mode)
 {
-    std::shared_ptr<const Taps> taps;
-    if (mode == Mode::LSB)
-        taps = bandpass(-2700, -300);
-    else if (mode == Mode::USB)
-        taps = bandpass(300, 2700);
-    else if (mode == Mode::DIGI)            // FT8 and the like use up to 3 kHz of audio
-        taps = bandpass(100, 3000);
-    else
-        taps = bandpass(-3000, 3000);
+    std::shared_ptr<const Taps> taps = tx_taps(mode, band());
     std::lock_guard<std::mutex> g(lock_);
     taps_ = std::move(taps);
     mode_ = mode;
+}
+
+void Transmitter::set_band(int band)
+{
+    band = std::clamp(band, 0, 2);
+    Mode mode;
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        if (band == band_)
+            return;
+        band_ = band;
+        mode = mode_;
+    }
+    std::shared_ptr<const Taps> taps = tx_taps(mode, band);
+    std::lock_guard<std::mutex> g(lock_);
+    taps_ = std::move(taps);
+}
+
+int Transmitter::band() const
+{
+    std::lock_guard<std::mutex> g(lock_);
+    return band_;
 }
 
 Mode Transmitter::mode() const
@@ -935,7 +1023,37 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
     env_ = std::max({in_peak, env_ * 0.97, 1e-6});
     // data modes: the program's audio level as it is, only kept below clipping
     const double want = mode == Mode::DIGI ? 1.0 : double(mic_gain);
-    const double gain = std::min(want, CEILING / env_);
+    const double alc = std::min(want, CEILING / env_);
+    double gain = alc;
+
+    // Speech compressor: past the limit by COMP_DB, the envelope clipped
+    // there, and the filter again for what the clipping put outside the band.
+    const int level = (mode == Mode::LSB || mode == Mode::USB) ? std::clamp(int(comp), 0, 3) : 0;
+    if (level > 0) {
+        if (!comp_on_) {
+            comp_tail_.assign(CH_TAPS - 1, cfloat());
+            out_env_ = CEILING;
+        }
+        const double drive = alc * std::pow(10.0, COMP_DB[level] / 20.0);
+        std::vector<cfloat> z;
+        z.reserve(comp_tail_.size() + y.size());
+        z = comp_tail_;
+        for (const cfloat &v : y) {
+            const double re = v.real() * drive, im = v.imag() * drive;
+            const double m = std::hypot(re, im);
+            const double c = m > CEILING ? CEILING / m : 1.0;
+            z.emplace_back(float(re * c), float(im * c));
+        }
+        comp_tail_.assign(z.end() - (CH_TAPS - 1), z.end());
+        y = fir_valid(*taps_, z);
+        // the filter puts back a little of what the clipper took off the peaks
+        double peak_out = 0.0;
+        for (const cfloat &v : y)
+            peak_out = std::max(peak_out, double(std::hypot(v.real(), v.imag())));
+        out_env_ = std::max({peak_out, out_env_ * 0.97, 1e-6});
+        gain = std::min(1.0, CEILING / out_env_);
+    }
+    comp_on_ = level > 0;
 
     std::vector<uint8_t> out(8 * y.size(), 0);
     auto put = [&out](size_t i, int col, double v) {
@@ -975,7 +1093,7 @@ std::vector<uint8_t> Transmitter::process(const float *mic, size_t n)
     if (!y.empty()) {
         peak = out_peak;
         // AM and FM have their own fixed levels; the ALC acts on the voice before them
-        alc_db = gain < want ? 20.0 * std::log10(want / gain) : 0.0;
+        alc_db = alc < want ? 20.0 * std::log10(want / alc) : 0.0;
     }
     return out;
 }

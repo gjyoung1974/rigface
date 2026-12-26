@@ -57,6 +57,11 @@ public:
     void set_mode(Mode m) override;
     double mic_gain() const override { return txdsp_.mic_gain; }
     void set_mic_gain(double gain) override { txdsp_.mic_gain = gain; }
+    void set_tx_audio(int comp, int band) override
+    {
+        txdsp_.comp = comp;
+        txdsp_.set_band(band);
+    }
 
     void send_mic(const float *samples, size_t n) override;
     /// Queue packed TX samples (8 bytes each: L, R, I, Q big-endian).

@@ -231,12 +231,27 @@ public:
     std::atomic<bool> anf{false};           // automatic notch (not in CW or FM)
     std::atomic<int> apf{0};                // audio peak filter level, 0 = off, 1..3 (CW only)
     std::atomic<int> cw_pitch{int(CW_PITCH)};   // Hz: the tone a signal on the dial makes in CW
+    /// Squelch: the audio is cut while the power in the passband is under
+    /// this, dBFS (as level_dbfs), and for SQUELCH_HANG after it last was not.
+    /// SQUELCH_OFF: never. The level is taken over long enough for the noise
+    /// in the passband to be steady (longer for a narrow filter), and a
+    /// signal well above it opens the squelch within a block, before its
+    /// first sound: the audio comes out a block later than it was measured.
+    std::atomic<double> squelch{SQUELCH_OFF};
+    static constexpr double SQUELCH_OFF = -1000.0;
+    static constexpr double SQUELCH_HANG = 0.6;     // seconds
     void set_mode(Mode mode, double lo, double hi);
     Mode mode() const;
 
     // Status.
     std::atomic<int> rate{0};
     std::atomic<double> level_dbfs{-140.0};  // passband power, for the S-meter
+    std::atomic<bool> squelched{false};      // the squelch is closed
+
+    /// What the noise in a passband `width` Hz wide comes to, dBFS as
+    /// level_dbfs has it, going by a spectrum() of the whole I/Q, `rate` Hz
+    /// wide: its lower quartile, which signals here and there do not move.
+    static double noise_dbfs(const std::vector<float> &spectrum, int rate, double width);
 
     /// Power spectrum, linear, NFFT bins, DC centred; 1.0 = full scale.
     /// Called from the GUI thread.
@@ -276,6 +291,12 @@ private:
     int nb_on_ = 0, nr_on_ = 0;              // the levels the last block ran with
     bool anf_on_ = false;
     int apf_on_ = 0, apf_pitch_ = 0;
+    double sq_width_ = 2900.0;              // the passband's width, Hz (under cfg_lock_)
+    double sq_power_ = 0.0;                 // the passband's power, smoothed for the squelch
+    double sq_open_ = 0.0;                  // seconds the squelch still hangs open
+    float sq_gain_ = 1.0f;                  // 0 closed .. 1 open, as the last block ended
+    float sq_from_ = 1.0f, sq_to_ = 1.0f;   // this block's ramp
+    void gate(std::vector<float> &a, bool with_line);
 };
 
 /// Microphone audio (48 kHz float) -> packed Protocol-1 TX samples.
@@ -292,6 +313,25 @@ public:
     void set_mode(Mode mode);
     Mode mode() const;
     std::atomic<double> mic_gain{4.0};
+    /// Speech compressor for SSB, 0 (off) or level 1..3: the voice is turned
+    /// up by COMP_DB[level] past the ALC's limit, the envelope of the
+    /// sideband signal is clipped there (an "RF clipper": what it adds falls
+    /// mostly outside the voice band, unlike clipped audio's harmonics) and
+    /// the channel filter is run once more to take that off. The average
+    /// power goes up by most of those dB, the peaks stay where they were.
+    /// Not in DIGI, AM or FM. It delays the signal by a filter's length, 10 ms.
+    std::atomic<int> comp{0};
+    static constexpr double COMP_DB[] = {0.0, 6.0, 10.0, 15.0};
+    /// The transmitted audio band in SSB, 0..2 (TX_BANDS): narrow for punch
+    /// through noise, wide for how it sounds.
+    void set_band(int band);
+    int band() const;
+    struct Band {
+        const char *name;
+        double lo, hi;                      // Hz of audio
+    };
+    static constexpr Band TX_BANDS[] = {{"NAR", 400, 2400}, {"MID", 300, 2700}, {"WIDE", 100, 3000}};
+    static constexpr int TX_BAND_DEFAULT = 1;
 
     /// 8 bytes per sample: L, R, I, Q as big-endian int16.
     std::vector<uint8_t> process(const float *mic, size_t n);
@@ -311,9 +351,13 @@ private:
 
     mutable std::mutex lock_;
     Mode mode_ = Mode::USB;
+    int band_ = TX_BAND_DEFAULT;
     std::shared_ptr<const Taps> taps_;
     std::vector<cfloat> tail_;
+    std::vector<cfloat> comp_tail_;             // the compressor's filter
+    bool comp_on_ = false;
     double env_ = 0.1;
+    double out_env_ = 0.1;                      // the compressor's own limiter
     double phase_ = 0.0;
     std::vector<cfloat> ring_;              // the last NFFT samples sent
     size_t ring_pos_ = 0;

@@ -53,7 +53,8 @@ public:
     GtkWidget *b_trx = nullptr, *b_mode = nullptr, *b_fil = nullptr, *b_agc = nullptr,
               *b_gain = nullptr, *b_ovf = nullptr, *b_split = nullptr, *b_nb = nullptr,
               *b_nr = nullptr, *b_anf = nullptr, *b_apf = nullptr, *b_rit = nullptr,
-              *b_xvtr = nullptr;
+              *b_xvtr = nullptr, *b_xit = nullptr, *b_sql = nullptr, *b_sub = nullptr,
+              *b_comp = nullptr;
     GtkWidget *swr_bar = nullptr;          // the QMX's SWR protection has locked transmit
     GtkWidget *cw_row = nullptr;           // the QMX's CW memories
     std::vector<Key> cw_keys;              // F1..F8
@@ -68,7 +69,9 @@ public:
     std::map<std::string, GtkWidget *> sliders;
     std::map<std::string, std::vector<GtkWidget *>> knob_rows;   // caption, slider, value
     Key k_fil, k_agc, k_nb, k_nr, k_anf, k_apf, k_step, k_span, k_ab, k_aeqb, k_split, k_tune,
-        k_tx, k_peak, k_avg, k_floor, k_zoom, k_wf, k_rec, k_spot, k_wpm, k_cwstop;
+        k_tx, k_peak, k_avg, k_floor, k_zoom, k_wf, k_rec, k_spot, k_wpm, k_cwstop,
+        k_sql, k_sub, k_rit, k_xit, k_ritclr, k_comp, k_txbw, k_vrec, k_vplay, k_vrpt;
+    GtkWidget *tx_cap = nullptr;           // the caption over COMP and TX BW
     /// The REC key: start a recording of the received audio, or finish it.
     void toggle_record();
     /// Where recordings go: rec_dir in the settings, else Rigface in the
@@ -97,6 +100,7 @@ private:
     GtkWidget *build_conn_menu();
     void sync_scope();                     // the scope's live / message, from the core's
     void show_rec();                       // the REC key: off, or how long it has run
+    void show_voice();                     // the voice message's keys
     bool tick();
     void on_close();
 

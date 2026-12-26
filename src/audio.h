@@ -51,9 +51,23 @@ inline bool is_qmx_device(const std::string &name_or_element)
         || name_or_element.find("QRP_Labs") != std::string::npos;
 }
 
+/// `sink` (as AudioOut takes it) playing in one ear only: the left (ear < 0)
+/// or the right. For the two receivers, one in each. The phone and tablet's
+/// own outputs have no such thing, and play both in both.
+inline std::string ear_sink(const std::string &sink, int ear)
+{
+#if defined(__ANDROID__) || defined(RIGFACE_SIM_THREAD)
+    (void)ear;
+    return sink;
+#else
+    return (ear < 0 ? "left:" : "right:") + sink;
+#endif
+}
+
 class AudioOut {
 public:
-    /// `sink`: a GStreamer element description; empty for the default output.
+    /// `sink`: a GStreamer element description; empty for the default output;
+    /// or either made one ear's by ear_sink().
     /// `prompt`: for sound that answers a key (the CW sidetone), written a
     /// little at a time as it is wanted: the sound system is asked to keep as
     /// little waiting as it can, where it can be asked.
