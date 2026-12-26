@@ -901,8 +901,14 @@ Starting the app with `--demo` goes straight to the simulated band.
 An Android version of the front panel is in `android/`: the same operating
 logic (`src/core.cpp`, built with the NDK) under a touch panel written in
 Kotlin and Jetpack Compose, for phones and tablets on Android 9 or later.
-Releases carry an `.apk` (see [Downloads](#downloads)). **So far it has only
-been run in an emulator, with the demo band.**
+Releases carry an `.apk` (see [Downloads](#downloads)). **So far it has been
+run in an emulator with the demo band, and on one phone (a Pixel 10a) with a
+QMX on USB: receive, voice transmit and TUNE. HPSDR radios on a real network
+are untried.**
+
+<img src="docs/android.png" width="320" alt="Rigface on an Android phone with a QMX on USB, receiving an SSB signal on 20 m">
+
+*The Android app on a phone, upright, with a QMX on its USB port: an SSB signal on 20 m.*
 
 - **HPSDR radios** work over the network as on the desktop: **RADIO**, then an
   address or **Search the network**. Android 17 asks once whether Rigface may
@@ -912,8 +918,9 @@ been run in an emulator, with the demo band.**
   must be a USB host, as nearly all are) and Android asks whether Rigface may
   use it. The app talks to the CAT port itself and uses the radio's sound
   card for the I/Q in and your voice out; the receiver plays through the
-  speaker or headphones. **The QMX path has been compiled but not yet tried
-  on a radio.**
+  speaker or headphones. **Receive, control (tuning, band, mode, SPLIT),
+  voice transmit and TUNE have been tried on a QMX; the CW memories have
+  not.**
 - Not on Android yet: rig control for other programs (rigctld, flrig), the QMX's
   configuration menu, editing CW memories and transverters, a CW key adapter,
   listening with the app in the background, and keys for squelch, the second
