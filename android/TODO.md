@@ -15,7 +15,8 @@ local network prompt.
 ## Tried on hardware
 
 A Pixel 10a (Android 17) with a QMX for 20 to 10 m (firmware 1.04.009) on its
-USB port, receive only. `python3 tests/hw_android.py` repeats it over adb.
+USB port. `python3 tests/hw_android.py` repeats the receive checks over adb;
+it never transmits, so the transmit ones were done by hand.
 
 - [x] **QMX USB IDs**: vendor 0x0483, product 0xA34C, "QMX Transceiver", as
       `QmxUsb.kt` and `res/xml/usb_devices.xml` have them. Android asks once
@@ -39,6 +40,8 @@ USB port, receive only. `python3 tests/hw_android.py` repeats it over adb.
 - [x] **A hardware keyboard**, by key events over adb: the arrows tune,
       digits and Enter type a frequency, and Enter or Space never press a
       key on the screen (the keys take no focus). F1..F8 are untried.
+- [x] **Voice transmit**: the device's microphone in, the radio out.
+- [x] **TUNE** on a real QMX.
 
 ## To verify on hardware
 
@@ -49,8 +52,7 @@ Written and compiling, never run against a real radio.
       use is unmeasured.
 - [ ] **A tablet**, and a phone slower than this one.
 - [ ] **Unplugging and replugging** the radio while connected.
-- [ ] **Voice transmit**: the device's microphone in, the radio out.
-- [ ] **CW**: TUNE, the F1..F8 memories and the speed key on a real QMX.
+- [ ] **CW**: the F1..F8 memories and the speed key on a real QMX.
 - [ ] **HPSDR on a real network**: search (broadcast on Wi-Fi), receive,
       transmit with the microphone. The emulator's network has no radio on it.
 - [ ] **The local network permission** on Android 17 against a real radio,
