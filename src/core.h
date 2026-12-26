@@ -268,6 +268,10 @@ public:
                  const std::string &audio_in = "", const std::string &audio_out = "");
     void search();
     void start_demo(const std::string &kind = "hpsdr");
+    /// Whether the panel offers the simulated radios (demo_features in the
+    /// settings file; off unless turned on). --demo runs one either way.
+    bool demo_features() const { return cfg.get("demo_features").boolean(); }
+    void set_demo_features(bool on);
 
     // ---- QMX settings
     QmxSettings qmx_settings();

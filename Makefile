@@ -162,6 +162,16 @@ $(BUILD)/style_css.h: src/style_css.h.in src/style.css | $(BUILD)
 
 $(GUI_OBJ): | $(BUILD)/style_css.h
 
+# The version shown in the window's title and by --version: the tag, or the
+# commits since it and the commit's hash (packaging/version.sh). Looked up on
+# every build, and written only when it has changed.
+$(BUILD)/version.h: FORCE | $(BUILD)
+	@echo "#define RIGFACE_VERSION \"$$(packaging/version.sh)\"" > $@.new; \
+	  if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
+$(BUILD)/app.o: $(BUILD)/version.h
+FORCE:
+
 $(BUILD)/%.o: src/%.cpp | $(BUILD)
 	$(CXX) $(STD) $(WARN) $(CXXFLAGS) $(CPPFLAGS) -I$(BUILD) -Isrc $(PKG_CFLAGS) -pthread -MMD -MP -c -o $@ $<
 
@@ -356,5 +366,5 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg windows windows-test winzip wininstaller ipa apk clean
+.PHONY: FORCE all sim gui test check sanitize fuzz hwtest install uninstall deb appimage app dmg windows windows-test winzip wininstaller ipa apk clean
 -include $(wildcard $(BUILD)/*.d)
