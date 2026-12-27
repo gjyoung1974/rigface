@@ -512,10 +512,15 @@ demodulates it here. What is different from an HPSDR radio:
   out of the correction and keep their copies. `"qmx_iq_balance": false` in
   the settings file turns the correction off.
 - Tuning or changing mode with the radio's own knobs is followed here. The
-  panel drives VFO A in simplex; its A/B keys are its own two VFOs. Switching
-  the radio itself to VFO B (its VFO mode button) puts the panel on VFO B,
-  with both VFOs on the radio's frequencies, and tuning then moves the
-  radio's VFO B; the mode stays as it is.
+  panel's two VFOs are the radio's: A/B switches the radio between its VFO A
+  and VFO B (`FT1;` / `FT0;`), each keeping its own frequency, and the VFO
+  not in use is kept on the panel's other VFO while both are on one band (a
+  frequency on another band takes both of the radio's VFOs there, so then
+  the radio's other VFO is left alone). Switching the radio itself to VFO B
+  (its VFO mode button) puts the panel on VFO B, with both VFOs on the
+  radio's frequencies; the mode stays as it is. With **Start on the
+  radio's frequency**, the panel begins on the VFO the radio is on, with both its
+  frequencies.
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
   this computer's microphone into the QMX sound card (the SSB source is set to
   USB with `SS0;`). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE
@@ -529,7 +534,10 @@ demodulates it here. What is different from an HPSDR radio:
 - DIGI puts the radio in its DIGI mode (`MD6;`).
 - Split puts the transmit frequency in VFO B (`FB`) and sets the radio's
   split VFO mode (`FT2;`: receive A, transmit B), so keying at the radio
-  itself honours it too. A radio that does
+  itself honours it too. The radio's split is always that way round: with
+  the panel on VFO B (or after A/B in split) the radio's VFO A holds the
+  receive frequency and its VFO B the transmit one, and split off puts each
+  back in its own VFO. A radio that does
   not take `FT` gets VFO A moved to the transmit frequency for each over
   instead (then only transmit from the panel is split).
   Split off is `FT0;` with RIT switched over and back (`RT1;RT0;`): the

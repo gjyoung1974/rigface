@@ -11,9 +11,10 @@
 // Transmit is the other way round from an HPSDR radio: the QMX makes the signal
 // itself. Voice is microphone audio played into its sound card with `TX;`
 // asserted; a carrier is a CW key-down (`KD1;`). DIGI is the radio's own data
-// mode (`MD6;`), fed the same way. Split puts the transmit frequency in VFO B
-// (`FB`) and transmits on it (`FT2;`: VFO mode split; `FT1;` would also
-// receive on B); a radio that refuses FT has VFO A moved
+// mode (`MD6;`), fed the same way. The panel's two VFOs are the radio's VFO A
+// and B (`FT0;` / `FT1;`: VFO mode A / B, receive and transmit on it). Split
+// puts the transmit frequency in VFO B (`FB`) and transmits on it (`FT2;`:
+// VFO mode split, receive on A); a radio that refuses FT has VFO A moved
 // to the transmit frequency for each over instead. Transmit keyed at the radio
 // itself (its PTT, key or paddle) is noticed by polling `IF;` (`TQ;` on
 // firmware without it) and shown as `hw_tx`; IF also carries the radio's RIT,
@@ -213,8 +214,10 @@ private:
     void take_radio_vfo();
     void follow(double now, std::optional<long long> f, std::optional<long long> md);
     void follow_split(double now, bool on);
-    void follow_vfo(bool b, int64_t freq);
+    void follow_vfo(double now, bool b, int64_t freq);
+    void switch_vfo(bool b);
     std::string vfo_cmd(int64_t freq) const;
+    std::string other_cmd(int64_t freq) const;
     std::string simplex_cmd() const;
     void read_status(double now);
     void keyed(double now, bool tx);
@@ -247,15 +250,19 @@ private:
     double t_set_ = 0.0;
     bool need_lo_ = true;
     bool has_pl_ = true;
-    int64_t sent_tx_ = -1;                 // last VFO B (transmit) frequency sent
+    int64_t sent_other_ = -1;              // last frequency sent to the VFO not received on: the
+                                           // transmit frequency (VFO B) in split, -1 = not known
     bool split_ = false;                   // split: transmitting elsewhere
     bool split_b_ = false;                 // ... on VFO B (FB, FT2): same band only
-    bool has_ft_ = true;                   // the radio takes FT2; false: move VFO A per over
+    bool has_ft_ = true;                   // the radio takes FT1 and FT2; false: VFO A only,
+                                           // moved to the transmit frequency for each over
     bool check_ft_ = false;                // read FT back once to find out
     std::optional<bool> radio_split_;      // split as IF; last said, receiving
     double t_ft_ = 0.0;                    // when FT was last sent
     int ft_tries_ = 0;                     // FT sent again since the radio did not follow
-    bool on_b_ = false;                    // the radio is on VFO B (switched there itself): rx_freq is FB
+    bool on_b_ = false;                    // the radio is on VFO B (FT1, or switched there itself):
+                                           // rx_freq is FB
+    int vfo_tries_ = 0;                    // FT sent again since the radio is on the other VFO
     std::optional<bool> radio_b_;          // receiving on VFO B, as IF; last said
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
     double t_hw_ = 0.0;                    // last time IF / TQ said keyed at the radio

@@ -541,7 +541,8 @@ private:
     void on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> freq,
                   std::optional<Mode> mode);
     void on_split(const std::shared_ptr<Radio> &r, bool on, std::optional<int64_t> tx);
-    void on_vfo(const std::shared_ptr<Radio> &r, bool b, int64_t freq, int64_t left);
+    void on_vfo(const std::shared_ptr<Radio> &r, bool b, int64_t freq, int64_t left,
+                std::optional<Mode> mode);
     // A band key just pressed. A radio that comes back on another band has
     // refused this one (a QMX built for other bands): the VFO goes back to
     // what it was, and the key is off until another radio is connected.
