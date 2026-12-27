@@ -512,10 +512,16 @@ demodulates it here. What is different from an HPSDR radio:
   out of the correction and keep their copies. `"qmx_iq_balance": false` in
   the settings file turns the correction off.
 - Tuning or changing mode with the radio's own knobs is followed here. The
-  panel drives VFO A in simplex; its A/B keys are its own two VFOs. Switching
-  the radio itself to VFO B (its VFO mode button) puts the panel on VFO B,
-  with both VFOs on the radio's frequencies, and tuning then moves the
-  radio's VFO B; the mode stays as it is.
+  panel's two VFOs are the radio's: A/B switches the radio between its VFO A
+  and VFO B (`FT1;` / `FT0;`), each keeping its own frequency, and the VFO
+  not in use is kept on the panel's other VFO while both are on one band (a
+  frequency on another band takes both of the radio's VFOs there, so then
+  the radio's other VFO is left alone). Switching the radio itself to VFO B
+  (its VFO mode button) puts the panel on VFO B, with both VFOs on the
+  radio's frequencies; the mode stays as it is. With **Start on the
+  radio's frequency**, the panel begins on the VFO the radio is on, with both its
+  frequencies.
+  See [where a QMX differs](#two-vfos-and-split-where-a-qmx-or-qmx-differs).
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
   this computer's microphone into the QMX sound card (the SSB source is set to
   USB with `SS0;`). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE
@@ -529,7 +535,10 @@ demodulates it here. What is different from an HPSDR radio:
 - DIGI puts the radio in its DIGI mode (`MD6;`).
 - Split puts the transmit frequency in VFO B (`FB`) and sets the radio's
   split VFO mode (`FT2;`: receive A, transmit B), so keying at the radio
-  itself honours it too. A radio that does
+  itself honours it too. The radio's split is always that way round: with
+  the panel on VFO B (or after A/B in split) the radio's VFO A holds the
+  receive frequency and its VFO B the transmit one, and split off puts each
+  back in its own VFO. A radio that does
   not take `FT` gets VFO A moved to the transmit frequency for each over
   instead (then only transmit from the panel is split).
   Split off is `FT0;` with RIT switched over and back (`RT1;RT0;`): the
@@ -640,6 +649,34 @@ I/Q, split, CW memories, voice and the menu. The simulator
 the CAT manual: `FT1;` is VFO B, not split; `KY;` is refused outside CW;
 `RX;` does not stop `KY` text; the menu has a type 8 (decimal) the manual
 leaves out; an empty menu text is refused.
+
+### Two VFOs and split: where a QMX or QMX+ differs
+
+From the panel, A/B, A=B and SPLIT work as on a Yaesu, Icom or Kenwood: two
+VFOs, each with its own frequency and mode; A/B switches the panel and the
+radio; split receives on the VFO you are on and transmits on the other, and
+A/B in split swaps the two. Three things come out differently, because of
+how the QMX and QMX+ firmware (the same for both) keeps its VFOs:
+
+| | A commercial two-VFO radio | QMX / QMX+ with this panel |
+|---|---|---|
+| Split while on VFO B | receives on B, transmits on A | The radio's split is always receive on A, transmit on B. Its VFO A is given the receive frequency and its VFO B the transmit one, so the radio's display has the two letters the other way round from the panel until split is off. The frequencies are the right ones. |
+| VFO A and VFO B on different bands | each VFO keeps its own band | The radio takes both its VFOs to one band. A/B on the panel still goes between the two bands (the panel keeps the other frequency and sends it), but the radio's own VFO button then goes to the frequency the radio last used on that band, not to the panel's other VFO. On one band the radio's two VFOs are the panel's two. |
+| Split across two bands | transmits on the other VFO | The radio cannot hold it: the panel retunes the radio for each over. Only transmit from the panel is split then; keyed at the radio itself (PTT, key, paddle) it goes out where it listens. |
+
+Two more are this panel's doing, on every radio:
+
+- In split the transmitter uses the receive VFO's mode, not the transmit
+  VFO's own: there is no split across modes.
+- Turning SPLIT on with the other VFO on another band brings it to this
+  VFO's frequency first.
+
+The QMX and the QMX+ differ in the bands they cover (and each QMX in the
+set of bands it was built for), not in any of the above. A frequency the
+radio does not cover is not taken: the radio stays where it is and the panel
+comes back to it, and a band key says "The radio does not cover" that band.
+A/B and split were tried on a QMX for 20 to 10 m (firmware 1_04_010), on 20
+and 15 m; not yet on a QMX+, nor below 20 m.
 
 ## A rig behind Hamlib (rigctld)
 

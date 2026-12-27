@@ -112,6 +112,11 @@ public:
     /// Split, for a radio with a split of its own to switch (QMX): also when
     /// tx_freq is rx_freq. A tx_freq that differs is split whatever this says.
     std::atomic<bool> split{false};
+    /// For a radio with two VFOs of its own to switch between (QMX): the panel
+    /// is on VFO B, and the frequency its other VFO is on, which the radio's
+    /// other VFO is kept on too while not in split (0: left as it is).
+    std::atomic<bool> vfo_b{false};
+    std::atomic<int64_t> other_freq{0};
     std::atomic<int> rf_gain{20};          // dB
     std::atomic<int> drive{0};             // 0..255
     std::atomic<bool> mox{false};
@@ -168,9 +173,10 @@ public:
     std::function<void(bool on, std::optional<int64_t> tx)> on_split;
     /// The radio itself was switched to its other VFO (QMX: VFO mode A / B):
     /// which one it now receives and transmits on, that VFO's frequency, and
-    /// the frequency the VFO it left is on (-1: not known).
+    /// the frequency the VFO it left is on (-1: not known). Also how a session
+    /// that starts where the radio is tells both its VFOs, with the mode.
     /// Nothing is sent to the radio (radio_leads) until the panel has taken it.
-    std::function<void(bool b, int64_t freq, int64_t left)> on_vfo;
+    std::function<void(bool b, int64_t freq, int64_t left, std::optional<Mode> mode)> on_vfo;
 
     /// Microphone audio (48 kHz float) to be transmitted.
     virtual void send_mic(const float *samples, size_t n) = 0;

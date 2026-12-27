@@ -1087,6 +1087,9 @@ void PanelCore::apply_radio()
     radio->set_tx_audio(int(std::clamp<int64_t>(cfg["comp"].integer(), 0, 3)),
                         int(std::clamp<int64_t>(cfg["tx_bw"].integer(dsp::Transmitter::TX_BAND_DEFAULT), 0, 2)));
     radio->split = split();
+    // a radio with two VFOs of its own is on the one the panel is on
+    radio->vfo_b = cfg["cur"].integer() == 1;
+    radio->other_freq = radio_freq(other_vfo()["freq"].integer());
     radio->set_mode(vfo_mode());
     radio->rf_gain = int(cfg["rf_gain"].integer());
     radio->drive = int(std::lround(cfg["power"].num() * 2.55));
@@ -1663,12 +1666,14 @@ void PanelCore::on_split(const std::shared_ptr<Radio> &r, bool on, std::optional
 /// The radio was switched to its other VFO at the radio itself (called on the
 /// GTK thread): that VFO is the panel's now, on the radio's frequency, and the
 /// other one is where the radio's other VFO was left, whichever of the
-/// panel's had been tuning it. The mode stays: the radio did not change it.
-void PanelCore::on_vfo(const std::shared_ptr<Radio> &r, bool b, int64_t freq, int64_t left)
+/// panel's had been tuning it. The mode stays: the radio did not change it
+/// (a session starting where the radio is tells the radio's, `mode`).
+void PanelCore::on_vfo(const std::shared_ptr<Radio> &r, bool b, int64_t freq, int64_t left,
+                       std::optional<Mode> to)
 {
     if (r != radio)
         return;
-    const Json mode = vfo()["mode"];
+    const Json mode = to && r->caps.has_mode(*to) ? Json(mode_name(*to)) : vfo()["mode"];
     const int64_t here = vfo()["freq"].integer();
     const int64_t shift = here - radio_freq(here);         // as on_panel(): through a transverter
     cfg["cur"] = b ? 1 : 0;
@@ -1961,10 +1966,10 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
                     on_split(same, on, tx);
             });
         };
-        q->on_vfo = [this, idle = idle_, weak](bool b, int64_t freq, int64_t left) {
-            idle([this, weak, b, freq, left] {
+        q->on_vfo = [this, idle = idle_, weak](bool b, int64_t freq, int64_t left, std::optional<Mode> m) {
+            idle([this, weak, b, freq, left, m] {
                 if (auto same = weak.lock())
-                    on_vfo(same, b, freq, left);
+                    on_vfo(same, b, freq, left, m);
             });
         };
         q->on_cw = [this](const std::string &text, int wpm) { tone_text(text, wpm); };

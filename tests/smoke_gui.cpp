@@ -938,16 +938,91 @@ const std::vector<Step> STEPS = {
      }},
     {300, [](Panel &p) {
          check("split off lost by the radio: sent again, the radio is in simplex", qmx_said == 0);
-         // the panel on VFO B, which tunes the radio's VFO A: 7.046 there, 7.030 on the panel's A
-         at_radio(p, "FB7050000;FT1;");    // and the radio is switched to its VFO B
+         ask_qmx(p, "FR");
+     }},
+    {300, [](Panel &p) {
+         check("split off from VFO B: the radio is on its VFO B again", qmx_said == 1);
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("split off from VFO B: its VFO B is the panel's", qmx_said == 7'046'000);
+         ask_qmx(p, "FA");
+     }},
+    {300, [](Panel &p) {
+         check("split off from VFO B: its VFO A is the panel's", qmx_said == 7'030'000);
+         at_radio(p, "FB7050000;");        // tuned at the radio, on its VFO B
      }},
     {700, [](Panel &p) {
-         check("VFO B at the radio, the panel on B already: both VFOs as the radio has them",
-               p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'050'000 && p.other_vfo()["freq"].integer() == 7'046'000);
+         check("tuned at the radio on VFO B: the panel's VFO B follows, VFO A as it was",
+               p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'050'000 && p.other_vfo()["freq"].integer() == 7'030'000);
+         // ---- A/B on the panel is A/B at the radio
+         p.swap_vfo();
+     }},
+    {600, [](Panel &p) {
+         check("A/B on the panel: on VFO A", p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'030'000
+                                                 && p.radio->rx_freq == 7'030'000 && p.radio->tx_freq == 7'030'000);
+         ask_qmx(p, "FR");
+     }},
+    {300, [](Panel &p) {
+         check("A/B on the panel: the radio is on its VFO A", qmx_said == 0);
+         ask_qmx(p, "IF");
+     }},
+    {300, [](Panel &p) {
+         check("A/B on the panel: the radio receives where its VFO A was, not moved", qmx_said == 7'030'000);
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("A/B on the panel: the radio's VFO B is left where it was", qmx_said == 7'050'000);
+         p.set_other_freq(7'052'000);      // the other VFO tuned from the panel
+     }},
+    {600, [](Panel &p) {
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("the other VFO tuned on the panel: the radio's VFO B goes there", qmx_said == 7'052'000);
+         p.swap_vfo();
+     }},
+    {600, [](Panel &p) {
+         check("A/B again: on VFO B", p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'052'000
+                                          && p.radio->rx_freq == 7'052'000 && !p.split());
+         ask_qmx(p, "FR");
+     }},
+    {300, [](Panel &p) {
+         check("A/B again: the radio is on its VFO B", qmx_said == 1);
+         ask_qmx(p, "IF");
+     }},
+    {300, [](Panel &p) {
+         check("A/B again: the radio receives on 7.052", qmx_said == 7'052'000);
+         ask_qmx(p, "FA");
+     }},
+    {300, [](Panel &p) {
+         check("A/B again: the radio's VFO A is left where it was", qmx_said == 7'030'000);
+         at_radio(p, "ZZFT1;");            // the radio loses the next FT: A/B does not arrive
+         p.swap_vfo();
+     }},
+    {1500, [](Panel &p) {
+         ask_qmx(p, "FR");
+     }},
+    {300, [](Panel &p) {
+         check("A/B lost by the radio: sent again, the radio is on its VFO A",
+               qmx_said == 0 && p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'030'000);
+         p.copy_vfo();                     // A=B
+     }},
+    {600, [](Panel &p) {
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("A=B on the panel: the radio's VFO B is on VFO A's frequency", qmx_said == 7'030'000);
+         p.set_other_freq(7'050'000);
+         at_radio(p, "FT1;");              // and the radio is switched to its VFO B
+     }},
+    {700, [](Panel &p) {
+         check("VFO B at the radio again: both VFOs as the radio has them",
+               p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'050'000 && p.other_vfo()["freq"].integer() == 7'030'000);
          at_radio(p, "FT0;");
      }},
     {700, [](Panel &p) {
-         check("and back on VFO A", p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'046'000
+         check("and back on VFO A", p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'030'000
                                         && p.other_vfo()["freq"].integer() == 7'050'000);
          p.set_other_freq(7'030'000);      // as it was: on VFO A, both on 7.030
          p.set_freq(7'030'000);

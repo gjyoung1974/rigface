@@ -7,6 +7,7 @@
 //   build/hw_qmx [stage...]          default: rx tx cw menu
 //
 //   rx      discovery, I/Q, tuning, modes, split, RIT, keyer speed; no transmit
+//   vfo     A/B: the radio's two VFOs from here and at the radio; no transmit
 //   split   split switched from here and at the radio (by CAT behind the driver's
 //           back, and by hand if HW_SPLIT_BY_HAND is set); no transmit
 //   tx      TUNE on each band, a 1 kHz tone in USB / LSB / DIGI, split
@@ -418,6 +419,79 @@ int main(int argc, char **argv)
         nap(1.0);
         check("split off from here: the radio is in simplex", !if_split() && num(ask(*q, "FT")) == 0 && told == -1, state());
         q->on_split = nullptr;
+    }
+
+    if (on("vfo")) {
+        // ---- the panel's two VFOs are the radio's: no transmit
+        std::atomic<int> told{-1};         // on_vfo: 0 VFO A, 1 VFO B
+        std::atomic<int64_t> told_f{0}, told_left{0};
+        q->on_vfo = [&](bool b, int64_t f, int64_t left, std::optional<Mode>) {
+            told_f = f;
+            told_left = left;
+            told = b;
+            q->vfo_b = b;                  // as the panel takes it
+            q->other_freq = left;
+            q->radio_leads = false;
+        };
+        auto state = [&] {
+            return "FA " + ask(*q, "FA") + " FB " + ask(*q, "FB") + " FR " + ask(*q, "FR") + " FT " + ask(*q, "FT")
+                   + " IF" + ask(*q, "IF") + " LC " + ask(*q, "LC");
+        };
+        auto at = [&] {                    // -1 split, 0 VFO A, 1 VFO B, with the frequency received on
+            const auto s = qmx::parse_if(ask(*q, "IF"));
+            return std::pair<int, int64_t>(!s ? -2 : s->split ? -1 : s->rx_b, s ? s->freq : 0);
+        };
+        const int64_t FB0 = F0 + 3000;
+        auto go = [&](bool b, int64_t f, int64_t other, bool split) {   // as PanelCore::apply_radio()
+            q->rx_freq = f;
+            q->tx_freq = split ? other : f;
+            q->split = split;
+            q->vfo_b = b;
+            q->other_freq = other;
+            nap(1.2);
+        };
+        go(false, F0, FB0, false);
+        note("on VFO A: " + state());
+        check("on VFO A: the radio's VFO B is the panel's other VFO",
+              at() == std::pair<int, int64_t>(0, F0) && num(ask(*q, "FA")) == F0 && num(ask(*q, "FB")) == FB0, state());
+        go(true, FB0, F0, false);          // A/B
+        note("A/B, on VFO B: " + state());
+        check("A/B: the radio is on its VFO B, VFO A not moved",
+              at() == std::pair<int, int64_t>(1, FB0) && num(ask(*q, "FA")) == F0 && num(ask(*q, "FB")) == FB0
+                  && told == -1, state());
+        go(true, FB0 + 1000, F0, false);
+        check("tuning on VFO B moves the radio's VFO B only",
+              at() == std::pair<int, int64_t>(1, FB0 + 1000) && num(ask(*q, "FA")) == F0, state());
+        go(true, FB0 + 1000, F0, true);    // split from VFO B: the radio receives on A, transmits on B
+        note("split from VFO B: " + state());
+        check("split from VFO B: receive on its VFO A, transmit on its VFO B",
+              at() == std::pair<int, int64_t>(-1, FB0 + 1000) && num(ask(*q, "FA")) == FB0 + 1000
+                  && num(ask(*q, "FB")) == F0 && told == -1, state());
+        go(true, FB0 + 1000, F0, false);
+        note("split off, on VFO B: " + state());
+        check("split off: on its VFO B again, both VFOs the panel's",
+              at() == std::pair<int, int64_t>(1, FB0 + 1000) && num(ask(*q, "FA")) == F0
+                  && num(ask(*q, "FB")) == FB0 + 1000 && told == -1, state());
+        go(false, F0, FB0 + 1000, false);  // A/B
+        note("A/B, on VFO A: " + state());
+        check("A/B back: the radio is on its VFO A, VFO B not moved",
+              at() == std::pair<int, int64_t>(0, F0) && num(ask(*q, "FB")) == FB0 + 1000 && told == -1, state());
+        // ---- and switched at the radio
+        tell(*q, "FT1;");
+        bool seen = wait_for(3.0, [&] { return told == 1; });
+        nap(0.8);
+        check("VFO B at the radio: followed, with both frequencies",
+              seen && told_f == FB0 + 1000 && told_left == F0 && q->rx_freq == FB0 + 1000
+                  && at() == std::pair<int, int64_t>(1, FB0 + 1000) && num(ask(*q, "FA")) == F0, state());
+        told = -1;
+        tell(*q, "FT0;");
+        seen = wait_for(3.0, [&] { return told == 0; });
+        nap(0.8);
+        check("VFO A at the radio: followed",
+              seen && told_f == F0 && told_left == FB0 + 1000 && q->rx_freq == F0
+                  && at() == std::pair<int, int64_t>(0, F0) && num(ask(*q, "FB")) == FB0 + 1000, state());
+        go(false, F0, 0, false);
+        q->on_vfo = nullptr;
     }
 
     if (on("tx")) {
