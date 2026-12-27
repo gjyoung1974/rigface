@@ -32,6 +32,7 @@ std::optional<Status> parse_if(const std::string &b)
     s.rit_on = b[21] == '1';
     s.tx = b[26] == '1';
     s.mode = b[27] - '0';
+    s.rx_b = b[28] == '1';
     s.split = b[30] == '1';
     return s;
 }

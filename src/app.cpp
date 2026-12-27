@@ -294,6 +294,11 @@ void Panel::build()
     GtkWidget *bezel = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_widget_add_css_class(bezel, "bezel");
     gtk_box_append(GTK_BOX(bezel), new_label("RIGFACE", "brand"));
+    // the version on the panel itself: a title bar is not always there to read it from
+    version_label = new_label(RIGFACE_VERSION[0] ? "v" RIGFACE_VERSION : "", "status");
+    gtk_widget_set_tooltip_text(version_label, "Rigface version");
+    gtk_widget_set_visible(version_label, RIGFACE_VERSION[0] != 0);
+    gtk_box_append(GTK_BOX(bezel), version_label);
     status_label = new_label("", "status", 0.0f);
     gtk_widget_set_hexpand(status_label, TRUE);
     gtk_box_append(GTK_BOX(bezel), status_label);

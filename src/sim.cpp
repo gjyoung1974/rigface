@@ -794,6 +794,7 @@ int serve_qmx(int iq_port, int parent)
                                          {"RT", 0}, {"KS", 20}, {"SR", 0}};
     int64_t rit = 0;                       // Hz, used while RT1
     int vfo_mode = 0;                      // 0 VFO A, 1 VFO B, 2 split (A receives, B transmits)
+    bool lose_ft = false;                  // ZZFT1: the next FT / SP set is not taken
     auto rx_vfo = [&st, &vfo_mode]() -> int64_t { return vfo_mode == 1 ? st["FB"] : st["FA"]; };
     auto tx_vfo = [&st, &vfo_mode]() -> int64_t { return vfo_mode ? st["FB"] : st["FA"]; };
     std::string ky;                        // CW text not yet sent
@@ -909,6 +910,10 @@ int serve_qmx(int iq_port, int parent)
                 out += (i ? "|" : "") + l->second[i];
             return out;
         } else if (code == "MU" && arg.empty()) {
+        } else if (cmd == "ZZFT1") {       // the simulator's own: the next FT / SP set is lost
+            lose_ft = true;
+        } else if ((code == "FT" || code == "SP") && !arg.empty() && lose_ft) {
+            lose_ft = false;
         } else if (code == "FR" || code == "FT" || code == "SP") {
             // FR and FT both set the VFO mode: 0 A, 1 B, 2 split; SP1 is split
             if (arg.empty())

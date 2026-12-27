@@ -263,6 +263,8 @@ const std::vector<Step> STEPS = {
 
          const std::string title = gtk_window_get_title(GTK_WINDOW(p.win));
          check("the window's title has the version", title.rfind("Rigface ", 0) == 0 && title.size() > 8);
+         check("the panel shows the version beside the name",
+               gtk_widget_get_visible(p.version_label) && "Rigface " + label(p.version_label).substr(1) == title);
          auto demo_shown = [&p] {
              return p.demo_items.size() == 2 && gtk_widget_get_visible(p.demo_items[0])
                     && gtk_widget_get_visible(p.demo_items[1]);
@@ -881,6 +883,76 @@ const std::vector<Step> STEPS = {
      }},
     {300, [](Panel &p) {
          check("split off on the panel: off at the radio", qmx_said == 0);
+         at_radio(p, "FB7045000;FT1;");    // VFO B chosen at the radio itself
+     }},
+    {700, [](Panel &p) {
+         check("VFO B at the radio: the panel is on VFO B, VFO A as it was",
+               p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'045'000 && p.other_vfo()["freq"].integer() == 7'030'000
+                   && p.radio->rx_freq == 7'045'000 && p.radio->tx_freq == 7'045'000 && !p.radio->radio_leads);
+         check("VFO B at the radio: the mode stays", p.vfo_mode() == Mode::DIGI && p.radio->mode() == Mode::DIGI);
+         p.set_freq(7'046'000);            // tuned from the panel: the radio's VFO B moves
+     }},
+    {600, [](Panel &p) {
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("on VFO B: tuning from the panel moves the radio's VFO B", qmx_said == 7'046'000);
+         ask_qmx(p, "FA");
+     }},
+    {300, [](Panel &p) {
+         check("on VFO B: the radio's VFO A is left alone", qmx_said == 7'030'000);
+         at_radio(p, "FT0;");              // and back to VFO A at the radio
+     }},
+    {700, [](Panel &p) {
+         check("VFO A at the radio: the panel is on VFO A, VFO B as it was",
+               p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'030'000 && p.other_vfo()["freq"].integer() == 7'046'000
+                   && p.radio->rx_freq == 7'030'000);
+         at_radio(p, "FT1;");
+     }},
+    {700, [](Panel &p) {
+         p.toggle_split();                 // split from the panel with the radio on VFO B
+     }},
+    {700, [](Panel &p) {
+         check("split from VFO B: panel receives on B, transmits on A",
+               p.split() && p.cfg["cur"].integer() == 1 && p.radio->rx_freq == 7'046'000
+                   && p.radio->tx_freq == 7'030'000);
+         ask_qmx(p, "FA");
+     }},
+    {300, [](Panel &p) {
+         check("split from VFO B: the radio receives on its VFO A", qmx_said == 7'046'000);
+         ask_qmx(p, "FB");
+     }},
+    {300, [](Panel &p) {
+         check("split from VFO B: the radio transmits on its VFO B", qmx_said == 7'030'000);
+         ask_qmx(p, "SP");
+     }},
+    {300, [](Panel &p) {
+         check("split from VFO B: the radio is in split, the panel still on B",
+               qmx_said == 1 && p.split() && p.cfg["cur"].integer() == 1);
+         at_radio(p, "ZZFT1;");            // the radio loses the next FT: split off does not arrive
+         p.toggle_split();
+     }},
+    {1500, [](Panel &p) {
+         check("split off on the panel", !p.split() && !p.radio->split);
+         ask_qmx(p, "SP");
+     }},
+    {300, [](Panel &p) {
+         check("split off lost by the radio: sent again, the radio is in simplex", qmx_said == 0);
+         // the panel on VFO B, which tunes the radio's VFO A: 7.046 there, 7.030 on the panel's A
+         at_radio(p, "FB7050000;FT1;");    // and the radio is switched to its VFO B
+     }},
+    {700, [](Panel &p) {
+         check("VFO B at the radio, the panel on B already: both VFOs as the radio has them",
+               p.cfg["cur"].integer() == 1 && vfo_freq(p) == 7'050'000 && p.other_vfo()["freq"].integer() == 7'046'000);
+         at_radio(p, "FT0;");
+     }},
+    {700, [](Panel &p) {
+         check("and back on VFO A", p.cfg["cur"].integer() == 0 && vfo_freq(p) == 7'046'000
+                                        && p.other_vfo()["freq"].integer() == 7'050'000);
+         p.set_other_freq(7'030'000);      // as it was: on VFO A, both on 7.030
+         p.set_freq(7'030'000);
+     }},
+    {600, [](Panel &p) {
          p.set_mode(Mode::USB);
          kill(p.sim, SIGUSR1);             // key the QMX with its own PTT
      }},
