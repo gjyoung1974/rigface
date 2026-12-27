@@ -512,7 +512,10 @@ demodulates it here. What is different from an HPSDR radio:
   out of the correction and keep their copies. `"qmx_iq_balance": false` in
   the settings file turns the correction off.
 - Tuning or changing mode with the radio's own knobs is followed here. The
-  panel drives VFO A in simplex; its A/B keys are its own two VFOs.
+  panel drives VFO A in simplex; its A/B keys are its own two VFOs. Switching
+  the radio itself to VFO B (its VFO mode button) puts the panel on VFO B,
+  with both VFOs on the radio's frequencies, and tuning then moves the
+  radio's VFO B; the mode stays as it is.
 - Transmit is done by the radio. TRANSMIT in LSB/USB/AM/DIGI sends `TX;` and plays
   this computer's microphone into the QMX sound card (the SSB source is set to
   USB with `SS0;`). TUNE, and TRANSMIT in CW, key a carrier (`KD1;`); TUNE
@@ -529,6 +532,12 @@ demodulates it here. What is different from an HPSDR radio:
   itself honours it too. A radio that does
   not take `FT` gets VFO A moved to the transmit frequency for each over
   instead (then only transmit from the panel is split).
+  Split off is `FT0;` with RIT switched over and back (`RT1;RT0;`): the
+  radio (firmware 1_04_010) otherwise leaves VFO B's frequency on its display
+  as if still in split. If the radio does not follow, it is told again.
+- `RIGFACE_CAT_LOG=file` in the environment writes what is sent to the radio
+  and what it answers to that file (queries only when the answer changes):
+  useful with a report of the radio and the panel disagreeing.
 - The radio's state is read ten times a second with one `IF;` (transmitting,
   RIT, VFO A and mode; older firmware: `TQ;`, `FA;` and `MD;`). Transmit keyed
   at the radio itself — its PTT, a key or paddle — shows TX (RADIO), mutes the

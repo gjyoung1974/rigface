@@ -200,6 +200,8 @@ private:
     void write(const std::string &text);
     bool token(double deadline, std::string &tok);
     void set(const std::string &text);
+    void trace(const std::string &cmd, const std::string *reply = nullptr);
+    std::map<std::string, std::string> traced_;   // RIGFACE_CAT_LOG: the last answer to each query
     std::optional<std::string> query(const std::string &cmd);
     void on_audio(std::vector<cfloat> &&iq);
     std::string start_iq();
@@ -210,7 +212,10 @@ private:
     void follow_panel(double now);
     void take_radio_vfo();
     void follow(double now, std::optional<long long> f, std::optional<long long> md);
-    void follow_split(bool on);
+    void follow_split(double now, bool on);
+    void follow_vfo(bool b, int64_t freq);
+    std::string vfo_cmd(int64_t freq) const;
+    std::string simplex_cmd() const;
     void read_status(double now);
     void keyed(double now, bool tx);
     void feed_cw(double now);
@@ -248,6 +253,10 @@ private:
     bool has_ft_ = true;                   // the radio takes FT2; false: move VFO A per over
     bool check_ft_ = false;                // read FT back once to find out
     std::optional<bool> radio_split_;      // split as IF; last said, receiving
+    double t_ft_ = 0.0;                    // when FT was last sent
+    int ft_tries_ = 0;                     // FT sent again since the radio did not follow
+    bool on_b_ = false;                    // the radio is on VFO B (switched there itself): rx_freq is FB
+    std::optional<bool> radio_b_;          // receiving on VFO B, as IF; last said
     bool tx_moved_ = false;                // VFO A is on the transmit frequency for this over
     double t_hw_ = 0.0;                    // last time IF / TQ said keyed at the radio
     bool has_if_ = true;                   // the radio answers IF; else TQ; and FA; MD;

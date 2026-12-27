@@ -166,6 +166,11 @@ public:
     /// Split switched on or off at the radio itself; going on, the transmit
     /// frequency it has. `split` and tx_freq are already changed to match.
     std::function<void(bool on, std::optional<int64_t> tx)> on_split;
+    /// The radio itself was switched to its other VFO (QMX: VFO mode A / B):
+    /// which one it now receives and transmits on, that VFO's frequency, and
+    /// the frequency the VFO it left is on (-1: not known).
+    /// Nothing is sent to the radio (radio_leads) until the panel has taken it.
+    std::function<void(bool b, int64_t freq, int64_t left)> on_vfo;
 
     /// Microphone audio (48 kHz float) to be transmitted.
     virtual void send_mic(const float *samples, size_t n) = 0;

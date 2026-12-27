@@ -21,6 +21,7 @@ struct Status {
     bool rit_on = false;
     bool tx = false;                       // keyed, by whoever (CAT, PTT, key, paddle, KY)
     int mode = 0;                          // MD code
+    bool rx_b = false;                     // receiving on VFO B (VFO mode B)
     bool split = false;
 };
 

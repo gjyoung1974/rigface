@@ -81,6 +81,9 @@ int main()
     const std::optional<Status> rx = parse_if("00014060000     -00500000003000000 ");
     check("IF receive, RIT -50 off, CW", rx && !rx->tx && rx->rit == -50 && !rx->rit_on
                                              && rx->mode == 3 && !rx->split);
+    check("IF receiving on VFO A", s && !s->rx_b && rx && !rx->rx_b);
+    const std::optional<Status> vb = parse_if("00007140000     +00000000001100000 ");
+    check("IF receiving on VFO B (VFO mode B)", vb && vb->rx_b && !vb->split && vb->freq == 7'140'000);
     check("IF too short refused", !parse_if("00007074000     +0200"));
     check("IF garbage refused", !parse_if("0000707400x     +02001000012001000 "));
 

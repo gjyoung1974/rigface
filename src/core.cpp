@@ -1660,6 +1660,26 @@ void PanelCore::on_split(const std::shared_ptr<Radio> &r, bool on, std::optional
     apply_all();
 }
 
+/// The radio was switched to its other VFO at the radio itself (called on the
+/// GTK thread): that VFO is the panel's now, on the radio's frequency, and the
+/// other one is where the radio's other VFO was left, whichever of the
+/// panel's had been tuning it. The mode stays: the radio did not change it.
+void PanelCore::on_vfo(const std::shared_ptr<Radio> &r, bool b, int64_t freq, int64_t left)
+{
+    if (r != radio)
+        return;
+    const Json mode = vfo()["mode"];
+    const int64_t here = vfo()["freq"].integer();
+    const int64_t shift = here - radio_freq(here);         // as on_panel(): through a transverter
+    cfg["cur"] = b ? 1 : 0;
+    vfo()["mode"] = mode;
+    vfo()["freq"] = radio_freq(freq + shift) == freq ? freq + shift : freq;
+    if (left > 0)
+        other_vfo()["freq"] = radio_freq(left + shift) == left ? left + shift : left;
+    apply_all();
+    r->radio_leads = false;                // from here on the panel's are the radio's
+}
+
 /// The radio was tuned with its own knob (called on the GTK thread).
 void PanelCore::on_panel(const std::shared_ptr<Radio> &r, std::optional<int64_t> f,
                      std::optional<Mode> mode)
@@ -1939,6 +1959,12 @@ void PanelCore::connect(const std::string &addr, int port, const std::optional<R
             idle([this, weak, on, tx] {
                 if (auto same = weak.lock())
                     on_split(same, on, tx);
+            });
+        };
+        q->on_vfo = [this, idle = idle_, weak](bool b, int64_t freq, int64_t left) {
+            idle([this, weak, b, freq, left] {
+                if (auto same = weak.lock())
+                    on_vfo(same, b, freq, left);
             });
         };
         q->on_cw = [this](const std::string &text, int wpm) { tone_text(text, wpm); };
